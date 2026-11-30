@@ -211,6 +211,14 @@ async function historiqueBox(g) {
 }
 
 /** Ajoute ou retire la phrase annonçant le RIB (juste avant « Bien cordialement, »). */
+/** Phrase des textes de relance qui annonce les factures jointes : retirée si on ne les joint pas, remise sinon. */
+const PHRASE_FACTURES = 'Vous trouverez les factures en pièce jointe.';
+function phraseFactures(texte, avec) {
+  if (!avec) return texte.replace(PHRASE_FACTURES, '').replace(/\n{3,}/g, '\n\n');
+  if (texte.includes(PHRASE_FACTURES)) return texte;
+  const i = texte.search(/Je reste|Bien cordialement/);
+  return i >= 0 ? `${texte.slice(0, i)}${PHRASE_FACTURES}\n\n${texte.slice(i)}` : `${texte}\n\n${PHRASE_FACTURES}`;
+}
 function phraseRib(texte, avec) {
   const p = S.rib?.mention; if (!p) return texte;
   if (!avec) return texte.replace(p, '').replace(/\n{3,}/g, '\n\n');
@@ -229,12 +237,13 @@ async function relanceBox(g) {
   const dejaAujourdhui = H.some((h) => h.type === 'relance' && h.statut === 'ok' && /T/.test(String(h.quand)) && jourParis(h.quand) === auj);
   const trame = (S.modeles.find((x) => x.code === 'ultime') || {}).corps || '';
   const histoNiveaux = H.filter((h) => h.niveau).map((h) => ({ niveau: h.niveau, date: jourParis(h.quand) })).reverse();
-  const d = { code: p.code, a: (c.contacts || []).join(', '), repondre: USER.email, rib: Boolean(S.rib), copie: false, service: RL.SERVICE_DEFAUT, renvoi: false };
+  const d = { code: p.code, a: (c.contacts || []).join(', '), repondre: USER.email, factures: true, rib: Boolean(S.rib), copie: false, service: RL.SERVICE_DEFAUT, renvoi: false };
   const remplir = () => {
     const mo = S.modeles.find((x) => x.code === d.code) || {};
     const v = RL.variablesRelance(c, auj, histoNiveaux, trame, d.rib && S.rib ? S.rib.mention : '');
     v.signature = ''; // la fonction d'envoi pose la signature (service + logo)
     d.objet = RL.rendreModele(mo.objet || '', v); d.texte = RL.rendreModele(mo.corps || '', v).replace(/\s+$/, '');
+    if (d.factures === false) d.texte = phraseFactures(d.texte, false);
     d.statutModele = mo.statut;
   };
   remplir();
@@ -255,6 +264,7 @@ async function relanceBox(g) {
       <label for="rl-texte">Message</label><textarea id="rl-texte" rows="16">${esc(d.texte)}</textarea>
       <label for="rl-service">Signature</label><input class="t" id="rl-service" list="em-services" value="${esc(d.service)}" maxlength="60">
       <datalist id="em-services">${RL.SERVICES.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
+      <label class="check"><input type="checkbox" id="rl-factures" checked> Joindre les factures (PDF Archie : ${c.factures.map((f) => esc(f.ref)).join(', ')})</label>
       ${S.rib ? `<label class="check"><input type="checkbox" id="rl-rib" checked> Joindre le RIB Themis Banque (PDF)</label>` : '<p class="sub">Aucun RIB actif à joindre.</p>'}
       <label class="check"><input type="checkbox" id="rl-copie"> M'envoyer une copie (${esc(USER.email)})</label>
       <p class="sub"><span id="rl-statut">${d.statutModele === 'valide' ? '' : 'Texte par défaut encore en brouillon : relisez-le avant d\'envoyer. '}</span>Expéditeur : The Bureau &lt;comptabilite@notifications.thebureau.paris&gt;.</p>
@@ -272,6 +282,7 @@ async function relanceBox(g) {
     $('#rl-statut').textContent =d.statutModele === 'valide' ? '' : 'Texte par défaut encore en brouillon : relisez-le avant d\'envoyer. ';
   });
   $('#rl-rib')?.addEventListener('change', (e) => { lire(); d.rib = e.target.checked; $('#rl-texte').value = d.texte = phraseRib(d.texte, d.rib); });
+  $('#rl-factures').addEventListener('change', (e) => { lire(); d.factures = e.target.checked; $('#rl-texte').value = d.texte = phraseFactures(d.texte, d.factures); });
   $('#rl-test').onclick = () => { lire(); envoyerRelance(c, d, true); };
   $('#rl-ok').onclick = () => { lire(); envoyerRelance(c, d, false); };
 }
@@ -291,7 +302,7 @@ async function envoyerRelance(c, d, test) {
     const r = await sb.functions.invoke('relance', { body: {
       quoi: 'envoyer', test, group_uuid: c.group_uuid, client: c.client, modele: d.code,
       factures: c.factures.map((f) => ({ uuid: f.uuid, space: f.space, ref: f.ref, reste: f.reste })),
-      destinataires: dest, repondre_a: d.repondre, copie_moi: d.copie, joindre_rib: Boolean(d.rib && S.rib),
+      destinataires: dest, repondre_a: d.repondre, copie_moi: d.copie, joindre_factures: d.factures, joindre_rib: Boolean(d.rib && S.rib),
       objet: d.objet.trim(), texte: d.texte, service: d.service, confirme_renvoi: d.renvoi,
     } });
     if (r.error) { const j = await r.error.context?.json?.().catch(() => null); msg = j?.error || r.error.message; data = j; } else data = r.data;
