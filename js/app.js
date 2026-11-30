@@ -1167,7 +1167,8 @@ function emailBox(ctx) {
   m.className = 'modal large'; m.dataset.cle = ctx.cle;
   m.innerHTML = `<h3>Email au client</h3>
     <div class="kv">${ctx.resume}</div>
-    ${(ctx.type === 'avance' ? aEnvoye(ctx.avance_id, 'avance_id') : aEnvoye(ctx.op_id)) ? `<div class="warn">Un email a déjà été envoyé pour cette ligne : vérifiez le journal avant d'en envoyer un autre.</div>` : ''}
+    ${dejaEnvoye(ctx, d) ? `<div class="warn">${esc(dejaEnvoyeTexte(ctx))} Un second email n'est envoyé que si vous cochez la case ci-dessous.
+      <label class="check" style="margin-top:6px"><input type="checkbox" id="em-renvoi" ${d.renvoi ? 'checked' : ''}> Envoyer quand même un nouvel email</label></div>` : ''}
     <div class="emailform">
       ${modeles.length > 1 ? `<label for="em-modele">Modèle</label><select class="t" id="em-modele">${modeles.map((x) => `<option value="${x.id}" ${x.id === d.modele ? 'selected' : ''}>${esc(x.libelle)}</option>`).join('')}</select>` : ''}
       <label for="em-a">À <span class="sub" id="em-a-info"></span></label>
@@ -1204,6 +1205,10 @@ function emailBox(ctx) {
     $('#em-objet').value = d.objet; $('#em-texte').value = d.texte;
   });
   $('#em-ok').onclick = () => envoyerEmail(ctx, d);
+  // email déjà envoyé pour cette ligne : « Envoyer » reste grisé tant que « Envoyer quand même » n'est pas coché
+  const bloque = () => { $('#em-ok').disabled = dejaEnvoye(ctx, d) && !d.renvoi; };
+  $('#em-renvoi')?.addEventListener('change', (e) => { d.renvoi = e.target.checked; bloque(); });
+  bloque();
   $('#mbg').classList.add('show');
   const info = (t) => { if (m.dataset.cle === ctx.cle && $('#em-a-info')) $('#em-a-info').textContent = t; };
   if (d.adressesArchie) info(d.adressesArchie);
@@ -1225,9 +1230,18 @@ function emailBox(ctx) {
   setTimeout(() => (d.a ? $('#em-texte') : $('#em-a'))?.focus(), 50);
 }
 
+/** Email déjà envoyé pour la ligne (journal chargé, ou refus de la fonction pour un envoi fait depuis un autre onglet). */
+const dejaEnvoye = (ctx, d) => !!d?.dejaServeur || (ctx.type === 'avance' ? aEnvoye(ctx.avance_id, 'avance_id') : aEnvoye(ctx.op_id));
+function dejaEnvoyeTexte(ctx) {
+  const champ = ctx.type === 'avance' ? 'avance_id' : 'op_id', cle = ctx.type === 'avance' ? ctx.avance_id : ctx.op_id;
+  const e = (S.emails || []).filter((x) => x[champ] === cle && x.statut === 'ok').sort((a, b) => String(b.envoye_le || '').localeCompare(String(a.envoye_le || '')))[0];
+  return e ? `Un email a déjà été envoyé pour cette ligne le ${quandFr(e.envoye_le || e.cree_le)}${e.par_email ? ` par ${e.par_email}` : ''}.` : 'Un email a déjà été envoyé pour cette ligne.';
+}
+
 async function envoyerEmail(ctx, d) {
   if (EMAIL_EN_COURS) return;
   const err = (t) => { const e = $('#em-err'); if (e) e.textContent = t; };
+  if (dejaEnvoye(ctx, d) && !d.renvoi) return err('Un email a déjà été envoyé pour cette ligne : cochez « Envoyer quand même » pour en envoyer un autre.');
   const dest = adresses(d.a);
   if (!dest.length) return err('Indiquez au moins une adresse email.');
   const fausse = dest.find((x) => !EMAIL_RE.test(x));
@@ -1243,7 +1257,7 @@ async function envoyerEmail(ctx, d) {
       motif: (ctx.modeles || []).find((x) => x.id === d.modele)?.motif ?? ctx.motif,
       client: ctx.client, group_uuid: ctx.group_uuid, factures: (ctx.modeles || []).find((x) => x.id === d.modele)?.factures ?? ctx.factures, montant: ctx.montant, date_virement: ctx.date_virement,
       destinataires: dest, copie_moi: d.copie, objet: d.objet.trim(), texte: d.texte, service: (d.service || '').trim() || RL.SERVICE_DEFAUT,
-      joindre_rib: !!d.rib,
+      joindre_rib: !!d.rib, confirme_renvoi: !!d.renvoi,
     } });
     if (r.error) {
       const j = await r.error.context?.json?.().catch(() => null);
@@ -1255,6 +1269,12 @@ async function envoyerEmail(ctx, d) {
     delete BROUILLONS[ctx.cle];
     closeM(); renderBody();
     toast(`Email envoyé à ${dest.join(', ')}`);
+    return;
+  }
+  if (data?.deja_envoye && $('#modal').dataset.cle === ctx.cle) { // envoyé entre-temps (autre onglet) : la case à cocher apparaît
+    d.dejaServeur = true; emailBox(ctx); // le brouillon (d) est déjà à jour : il est enregistré à chaque frappe
+    err(`Email non envoyé : ${msg}`);
+    renderBody();
     return;
   }
   if (b.isConnected) { b.disabled = false; b.textContent = 'Envoyer'; }
