@@ -441,8 +441,14 @@ export function revalorisations(clients, aujourdhui, regles = [], verifies = [])
       } else if (suivante && preavis && ajouterMois(suivante, -preavis) <= limite) {
         statut = 'a_prevenir'; gain = plusTroisPourcent; motif = `Préavis de ${preavis} mois : prévenir le client avant le ${dfrLocal(ajouterMois(suivante, -preavis))}`;
       } else statut = 'a_jour';
+      // Revalorisation sur le prix de base, avant remise (règle de Charles) : même pourcentage que la hausse, appliqué au prix
+      // de base ; plafonds de tarif : la hausse est déjà calculée sur ce prix. La remise reste à part.
+      const base = Number(a.prix) > 0 ? Number(a.prix) : a.loyer;
+      const pct = statut === 'programmee' ? a.prochaine_hausse.pct : 3;
+      const hausse = !(gain > 0) ? 0 : plafondTarif != null ? gain : Math.round(base * pct) / 100;
       rows.push({
         cle: c.cle, client: c.nom, contrat: a.nom, batiment: a.batiment, cat: a.cat, bureaux: a.bureaux,
+        prix: base, hausse, nouveau_prix: hausse ? Math.round((base + hausse) * 100) / 100 : null,
         loyer: a.loyer, remise: a.remise, fin_remise: a.fin_remise, debut: a.debut, date_contrat: dateContrat, fin: a.fin,
         derniere, derniere_source: derniereSource, hors_anniversaire: horsAnniversaire,
         verifie: verifie ? { conclusion: verifie.conclusion, detail: verifie.detail || '', date_contrat: verifie.date_contrat || null } : null,

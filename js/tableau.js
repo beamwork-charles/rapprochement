@@ -3,7 +3,7 @@
 // navigateur), ou session d'un compte autorisé de l'outil de pointage (sans mot de passe).
 // Toutes les données passent par la fonction « tableau » ; aucune clé ni donnée dans cette page.
 
-import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261130-2';
+import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261130-3';
 
 const C = window.CONFIG || {};
 const $ = (s) => document.querySelector(s);
@@ -569,7 +569,7 @@ function vueRevalo() {
     ${choix('RV_CAT', RV_CAT, [['bureaux', 'Bureaux'], ['coresidents', 'Co-résidents'], ['itinerants', 'Itinérants'], ['parking', 'Parking'], ['domiciliation', 'Domiciliation'], ['tous', 'Toutes catégories']])}
     ${choix('BAT', BAT, OPT_BATS())}
     <span class="compte-res" id="rv-compte"></span></div>
-    <div class="tablewrap"><table><thead><tr><th>Statut</th><th>Client</th><th>Bât.</th><th>Bureau</th><th>Dernière hausse</th><th class="num">Ancien prix HT</th><th>Préavis</th><th>Départ</th><th class="num">Nouveau prix HT</th></tr></thead><tbody id="rcontrats"></tbody></table></div>`;
+    <div class="tablewrap"><table><thead><tr><th>Statut</th><th>Client</th><th>Bât.</th><th>Bureau</th><th>Dernière hausse</th><th>Préavis</th><th>Départ</th><th class="num">Ancien prix HT</th><th class="num">Remise</th><th class="num">Après remise</th><th class="num">Nouveau prix HT</th><th class="num">Revalo</th></tr></thead><tbody id="rcontrats"></tbody></table></div>`;
 
   // calendrier des 12 prochains mois (tous contrats), replié
   const auj = I.donnees.aujourdhui || aujourdhuiParis();
@@ -598,8 +598,8 @@ function lignesRevaloTable() {
     .sort((a, b) => ordre[a.statut] - ordre[b.statut] || (a.anniversaire || '9999').localeCompare(b.anniversaire || '9999'));
   const gain = L.reduce((s, r) => s + r.gain, 0);
   $('#rv-compte').textContent = `${L.length} contrat${L.length > 1 ? 's' : ''}${gain ? ` · +${eur0(gain)} / mois` : ''}`;
-  // Tableau volontairement court (demande de Charles) : statut et date de la hausse, client, bâtiment, bureau, dernière hausse, ancien prix,
-  // préavis, date de départ, nouveau prix. Le détail (motif d'un blocage, observations du classeur) passe en info-bulle.
+  // Tableau voulu par Charles : statut et date de la hausse, client, bâtiment, bureau, dernière hausse, préavis, départ, puis les prix :
+  // ancien prix (de base, avant remise), remise, prix après remise, nouveau prix (de base, en couleur) et montant de la revalo. Le détail (motif d'un blocage, observations du classeur) passe en info-bulle.
   $('#rcontrats').innerHTML = L.length ? L.map((r) => {
     const dateHausse = r.statut === 'programmee' ? r.prochaine?.date : ['en_retard', 'a_programmer', 'a_prevenir', 'a_jour'].includes(r.statut) ? r.anniversaire : null;
     const aCorriger = r.statut === 'programmee' && r.motif;
@@ -612,11 +612,14 @@ function lignesRevaloTable() {
       <td>${esc(r.batiment)}</td>
       <td>${esc(bureau)}</td>
       <td style="white-space:nowrap">${r.derniere ? dfr(r.derniere) : '<span class="faible" title="Aucune hausse dans le calendrier des prix d’Archie">aucune</span>'}${r.hors_anniversaire ? (r.verifie ? `<div class="sub" title="${esc(r.verifie.detail)}">contrat du ${dfr(r.date_contrat)} lu : ${esc(r.verifie.conclusion)}</div>` : `<div class="sub neg" title="La dernière hausse ne tombe pas à l'anniversaire du contrat : en général un avenant, à vérifier">avenant ? contrat du ${dfr(r.date_contrat)}</div>`) : ''}</td>
-      <td class="num">${eur(r.loyer)}</td>
       <td style="white-space:nowrap">${preavis}</td>
       <td style="white-space:nowrap">${r.fin ? dfr(r.fin) : '<span class="faible">–</span>'}</td>
-      <td class="num">${r.gain ? `<b>${eur(Math.round((r.loyer + r.gain) * 100) / 100)}</b>` : '<span class="faible">–</span>'}</td></tr>`;
-  }).join('') : '<tr><td colspan="9" class="empty">Aucun contrat ne correspond.</td></tr>';
+      <td class="num">${eur(r.prix ?? r.loyer)}</td>
+      <td class="num">${r.remise ? `${String(r.remise).replace('.', ',')} %${r.fin_remise ? `<div class="sub">jusqu'au ${dfr(r.fin_remise)}</div>` : ''}` : '<span class="faible">–</span>'}</td>
+      <td class="num">${eur(r.loyer)}</td>
+      <td class="num">${r.nouveau_prix ? `<b class="nouveau-prix">${eur(r.nouveau_prix)}</b>` : '<span class="faible">–</span>'}</td>
+      <td class="num" style="white-space:nowrap">${r.hausse ? `<b class="pos">+${eur(r.hausse)}</b>` : '<span class="faible">–</span>'}</td></tr>`;
+  }).join('') : '<tr><td colspan="12" class="empty">Aucun contrat ne correspond.</td></tr>';
 }
 
 // ---------------------------------------------------------------------------- plan
