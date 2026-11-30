@@ -144,8 +144,12 @@ export const dateNiveau5 = (echeance) => ajouterOuvres(ajouterJours(echeance, DE
  * @param envoyees   relances déjà faites : [{ group_uuid, niveau, date, factures: [uuid] }]
  * @param exclus     { group_uuid: { motif } } (liste « ne pas relancer »)
  * @param avoirs     avoirs Archie encore disponibles : [{ uuid, ref, space, site, group_uuid, client, reste, date, origine }]
+ * @param partis     group_uuid des clients sans abonnement en cours ou à venir dans Archie (Set), ou null si inconnu :
+ *                   ils ne sont plus relancés (demande de Charles, 30/11/2026 ; ex. Clarion, dont l'avoir du dépôt de garantie
+ *                   couvre la dernière facture). Ils restent dans `clients` avec parti = true, sans prochaine relance.
  */
-export function calendrier(factures, envoyees, exclus, maintenant = new Date(), pasAvant = null, avoirs = []) {
+export const MOTIF_PARTI = "Plus d'abonnement en cours";
+export function calendrier(factures, envoyees, exclus, maintenant = new Date(), pasAvant = null, avoirs = [], partis = null) {
   const premier = premierCreneau(maintenant);
   const aujourdhui = premier.aujourdhui;
   // verrou « aucun envoi avant le … » (paramètre relances_pas_avant) : le premier créneau ne peut pas être plus tôt
@@ -220,6 +224,11 @@ export function calendrier(factures, envoyees, exclus, maintenant = new Date(), 
     for (const r of envoyees) if ((r.factures || []).some((u) => uuids.has(u))) jours.add(r.date);
     c.relances = [...jours].sort();
     c.exclu = c.group_uuid ? exclus[c.group_uuid] || null : null;
+    c.parti = Boolean(partis && c.group_uuid && partis.has(c.group_uuid));
+    if (c.parti) { // plus d'abonnement : aucune relance prévue
+      c.prochaine_date = null; c.prochain_niveau = null;
+      for (const f of c.factures) f.prochaine = null;
+    }
     return c;
   }).sort((a, b) => b.retard_max - a.retard_max || b.total - a.total);
   hors.total = Math.round(hors.total * 100) / 100;

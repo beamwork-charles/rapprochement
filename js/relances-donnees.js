@@ -1,6 +1,6 @@
 // Données du calendrier des relances, communes à l'écran principal et à la page de suivi « niveau 5 ».
 // Le calcul lui-même est dans relances.js (même règle partout).
-import * as RL from './relances.js?v=20261130-1';
+import * as RL from './relances.js?v=20261130-2';
 
 export const SPACES = ['16-cours-albert-1er', '25-rue-du-4-septembre', '28-cours-albert-1er', '42-rue-notre-dame-des-victoires'];
 const dateParis = (q) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(q));
@@ -59,10 +59,14 @@ export async function contexte(sb) {
   };
 }
 
-/** Calendrier complet à partir des factures ouvertes (et des avoirs encore disponibles, signalés par client). */
-export function calculer(factures, ctx, calcule_le = new Date(), avoirs = []) {
-  const R = RL.calendrier(factures, ctx.envoyees, ctx.exclus, new Date(), ctx.pasAvant, avoirs);
+/**
+ * Calendrier complet à partir des factures ouvertes (et des avoirs encore disponibles, signalés par client).
+ * partis : clients sans abonnement en cours (Set de group_uuid, null si inconnu) : plus relancés.
+ */
+export function calculer(factures, ctx, calcule_le = new Date(), avoirs = [], partis = null) {
+  const R = RL.calendrier(factures, ctx.envoyees, ctx.exclus, new Date(), ctx.pasAvant, avoirs, partis);
   R.avoirs = avoirs;
+  R.partis = partis;
   R.pasAvant = ctx.pasAvant && ctx.pasAvant > R.aujourdhui ? ctx.pasAvant : null;
   R.dernierReleve = ctx.dernierReleve;
   R.suspendues = !R.dernierReleve || RL.ouvresEntre(R.dernierReleve, R.aujourdhui) > 2;
@@ -72,15 +76,17 @@ export function calculer(factures, ctx, calcule_le = new Date(), avoirs = []) {
 }
 
 /** Clients au niveau 5 : alerte envoyée une fois les relances activées ; avant, d'après le seul retard. */
-export const niveau5 = (R) => R.clients.filter((c) => !c.exclu && (R.actives ? c.niveau_atteint >= 5 : c.niveau_retard >= 5));
+export const niveau5 = (R) => R.clients.filter((c) => !c.exclu && !c.parti && (R.actives ? c.niveau_atteint >= 5 : c.niveau_retard >= 5));
 
 /** Remplace le calendrier enregistré (export Excel, page de suivi), en une seule transaction. */
 export async function enregistrer(sb, R) {
+  // client sans abonnement en cours : enregistré comme exclu, avec le motif (export Excel, tableau de bord), sans relance prévue
   const lignes = R.clients.flatMap((c) => c.factures.map((f) => ({
-    group_uuid: c.group_uuid, client: c.client, particulier: c.particulier, exclu: Boolean(c.exclu), motif_exclusion: c.exclu?.motif || null,
+    group_uuid: c.group_uuid, client: c.client, particulier: c.particulier, exclu: Boolean(c.exclu || c.parti),
+    motif_exclusion: c.exclu?.motif || (c.parti ? RL.MOTIF_PARTI : null),
     facture_uuid: f.uuid, facture_ref: f.ref, space: f.space, site: f.site, echeance: f.echeance, reste: f.reste, retard: f.retard,
     niveau_atteint: f.niveau_atteint, niveau_selon_retard: f.niveau_retard,
-    prochain_niveau: c.exclu ? null : c.prochain_niveau, prochaine_date: c.exclu ? null : c.prochaine_date,
+    prochain_niveau: c.exclu || c.parti ? null : c.prochain_niveau, prochaine_date: c.exclu || c.parti ? null : c.prochaine_date,
     manager: f.manager || null, manager_email: f.manager_email || null, contacts: f.contacts || [], rappels_archie: f.rappels_archie || [],
     avoirs: c.avoirs || [], // avoirs disponibles du client (répétés sur chacune de ses factures)
   })));
@@ -96,9 +102,12 @@ export async function lireEnregistre(sb) {
   const lignes = [...vues.values()];
   const avoirs = new Map();
   for (const r of lignes) for (const a of r.avoirs || []) avoirs.set(a.uuid, { ...a, reste: Number(a.reste) });
+  // clients sans abonnement en cours lors du dernier calcul (repérés par le motif enregistré)
+  const partis = new Set(lignes.filter((r) => r.group_uuid && r.motif_exclusion === RL.MOTIF_PARTI).map((r) => r.group_uuid));
   return {
     calcule_le: lignes.length ? new Date(lignes.map((r) => r.calcule_le).sort().pop()) : null,
     avoirs: [...avoirs.values()],
+    partis,
     factures: lignes.map((r) => ({
       uuid: r.facture_uuid, ref: r.facture_ref, space: r.space, site: r.site, client: r.client, group_uuid: r.group_uuid,
       state: 'open', reste: Number(r.reste), echeance: r.echeance, type: r.particulier ? 'user' : 'group',
@@ -143,3 +152,26 @@ export async function lireAvoirs(appel, space, unLot = () => {}) {
 }
 /** Avoirs disponibles des 4 bâtiments (en parallèle). */
 export const lireTousAvoirs = async (appel) => (await Promise.all(SPACES.map((s) => lireAvoirs(appel, s)))).flat();
+
+/** Abonnements en cours ou à venir d'un bâtiment (client et dates seulement, lecture seule). */
+export async function lireAbonnements(appel, space, unLot = () => {}) {
+  const out = []; let curseur = null;
+  do {
+    const r = await appel('archie-donnees', { space, quoi: 'abonnements', curseur });
+    out.push(...r.items); curseur = r.curseur; unLot();
+  } while (curseur);
+  return out;
+}
+/** Abonnements des 4 bâtiments (en parallèle). */
+export const lireTousAbonnements = async (appel) => (await Promise.all(SPACES.map((s) => lireAbonnements(appel, s)))).flat();
+
+/**
+ * Clients des factures sans aucun abonnement en cours ou à venir (tous bâtiments) : Set de group_uuid.
+ * abonnements : liste complète des 4 bâtiments, ou null si la lecture a échoué (on ne retire alors personne).
+ */
+export function clientsPartis(factures, abonnements, aujourdhui = dateParis(new Date())) {
+  if (!Array.isArray(abonnements)) return null;
+  const finDe = (a) => [a.fin, a.annulation].filter(Boolean).sort()[0] || null;
+  const actifs = new Set(abonnements.filter((a) => a.group_uuid && (!finDe(a) || finDe(a) >= aujourdhui)).map((a) => a.group_uuid));
+  return new Set(factures.map((f) => f.group_uuid).filter((g) => g && !actifs.has(g)));
+}

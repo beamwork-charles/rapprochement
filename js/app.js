@@ -2,8 +2,8 @@
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
 import { lireReleve } from './releve.js?v=20261127-10';
 import * as E from './engine.js?v=20261127-10';
-import * as RL from './relances.js?v=20261130-1';
-import * as D from './relances-donnees.js?v=20261130-1';
+import * as RL from './relances.js?v=20261130-2';
+import * as D from './relances-donnees.js?v=20261130-2';
 
 const C = window.CONFIG || {};
 const XLSX = window.XLSX;
@@ -74,7 +74,9 @@ async function lireBatiment(space, sinceInv, sincePay, unLot) {
   }
   // avoirs encore disponibles (indication pour les relances) : une lecture en échec n'empêche pas le pointage
   const avoirs = await D.lireAvoirs(appelFonction, space, unLot).catch((e) => { console.warn(`Avoirs non lus (${space}) :`, e.message); return null; });
-  return { space, site, compte_virement, compte_trop_percu, inv, pay, avoirs };
+  // abonnements en cours (relances : un client sans abonnement n'est plus relancé) ; un échec n'empêche pas le pointage
+  const abonnements = await D.lireAbonnements(appelFonction, space, unLot).catch((e) => { console.warn(`Abonnements non lus (${space}) :`, e.message); return null; });
+  return { space, site, compte_virement, compte_trop_percu, inv, pay, avoirs, abonnements };
 }
 
 // ============================================================================ écarts et avances
@@ -91,11 +93,12 @@ function facturesPour(a) {
     .sort((x, y) => (x.date || '').localeCompare(y.date || ''));
 }
 // ============================================================================ relances (lecture seule)
-async function calculerRelances(factures, avoirs = S.avoirs || []) {
-  const R = D.calculer(factures, await D.contexte(sb), new Date(), avoirs);
+async function calculerRelances(factures, avoirs = S.avoirs || [], partis = S.partis || null) {
+  const R = D.calculer(factures, await D.contexte(sb), new Date(), avoirs, partis);
   S.relances = R;
   S.facturesOuvertes = factures;
   S.avoirs = avoirs;
+  S.partis = partis;
   // mémorisé pour l'export Excel et la page de suivi (remplace le précédent)
   D.enregistrer(sb, R).catch((e) => console.warn('Relances non enregistrées :', e.message));
 }
@@ -105,14 +108,16 @@ async function actualiserRelances() {
   if (!etat || etat.relancesEnCours || etat.archieEnCours) return; // une seule relecture à la fois
   etat.relancesEnCours = true; etat.relancesProgression = "Lecture d'Archie…"; renderBody();
   try {
-    const [factures, avoirs] = await Promise.all([
+    const [factures, avoirs, abonnements] = await Promise.all([
       D.lireOuvertes(appelFonction, (texte) => {
         etat.relancesProgression = texte;
         const b = $('#b-act-rel'); if (b && S === etat) b.textContent = texte;
       }),
       D.lireTousAvoirs(appelFonction).catch(() => etat.avoirs || []), // à défaut : derniers avoirs connus
+      D.lireTousAbonnements(appelFonction).catch(() => null), // à défaut : derniers clients partis connus
     ]);
-    if (S === etat) { await calculerRelances(factures, avoirs); toast('Relances actualisées'); }
+    const partis = abonnements ? D.clientsPartis(factures, abonnements) : etat.partis || null;
+    if (S === etat) { await calculerRelances(factures, avoirs, partis); toast('Relances actualisées'); }
   } catch (e) { toast(`Actualisation impossible : ${e.message}`); }
   etat.relancesEnCours = false;
   if (S === etat) renduSansCouperLaSaisie();
@@ -155,7 +160,7 @@ async function chargerModeles() {
   S.rib = rib?.valeur?.actif ? rib.valeur : null;
 }
 function exempleClient(code) {
-  const C = (S.relances?.clients || []).filter((c) => !c.exclu);
+  const C = (S.relances?.clients || []).filter((c) => !c.exclu && !c.parti);
   if (code === 'niveau4_particulier') return C.find((c) => c.particulier) || C[0];
   const choisi = C.find((c) => c.cle === S.apercuClient);
   return choisi || C.find((c) => c.factures.length > 1) || C[0];
@@ -175,7 +180,7 @@ function apercu(m) {
 function textesView() {
   if (!S.modeles) return `<div class="empty">Chargement des textes…</div>`;
   const nbValides = S.modeles.filter((m) => m.statut === 'valide').length;
-  const clients = (S.relances?.clients || []).filter((c) => !c.exclu);
+  const clients = (S.relances?.clients || []).filter((c) => !c.exclu && !c.parti);
   let h = `<div class="info"><b>Textes des relances : ${nbValides}/${S.modeles.length} validés.</b> Aucun envoi n'est possible tant que tous ne sont pas validés.
     Variables : ${RL.VARIABLES.map((v) => `<code>{${v}}</code>`).join(' ')}.
     <button class="btn sm" style="margin-left:8px" onclick="A.vueRelances('calendrier')">Retour au calendrier</button></div>
@@ -223,7 +228,9 @@ function relancesView() {
   const R = S.relances;
   if (!R && S.archieEnCours) return `<div class="empty">Calendrier en cours de calcul : lecture d'Archie en arrière-plan…</div>`;
   if (!R) return `<div class="empty">Relances non calculées. <button class="btn sm" onclick="A.actualiserRelances()">Actualiser</button></div>`;
-  const actifs = R.clients.filter((c) => !c.exclu);
+  // clients sans abonnement en cours dans Archie : plus relancés, retirés de la liste (demande de Charles, 30/11/2026)
+  const partis = R.clients.filter((c) => c.parti);
+  const actifs = R.clients.filter((c) => !c.exclu && !c.parti);
   const tot = (L) => L.reduce((s, c) => s + c.total, 0);
   const parRetard = [1, 2, 3, 4, 5].map((n) => { const F = actifs.flatMap((c) => c.factures).filter((f) => f.niveau_retard === n); return [n, F.length, F.reduce((s, f) => s + f.reste, 0)]; });
   const prochains = actifs.filter((c) => c.prochaine_date === R.creneau);
@@ -235,7 +242,9 @@ function relancesView() {
     <button class="btn sm" onclick="A.vueRelances('textes')">Textes des relances</button></div>
     <div class="modal" style="width:auto;max-width:none;box-shadow:none;border:1px solid var(--line);padding:16px 20px"><div class="kv" style="grid-template-columns:260px 1fr;margin:0">
       <span>Clients à relancer</span><b>${actifs.length} · ${actifs.reduce((s, c) => s + c.factures.length, 0)} factures · ${eur(tot(actifs))}</b>
-      <span>Clients exclus (« ne pas relancer »)</span><b>${R.clients.length - actifs.length}</b>
+      <span>Clients exclus (« ne pas relancer »)</span><b>${R.clients.filter((c) => c.exclu && !c.parti).length}</b>
+      ${partis.length ? `<span>Plus d'abonnement en cours (non relancés)</span><b>${partis.length} · ${eur(tot(partis))} dont ${partis.filter((c) => c.couverture === 'totale').length} entièrement couverts par un avoir
+        <button class="link" onclick="A.voirPartis()">${S.voirPartis ? 'masquer' : 'voir la liste'}</button></b>` : ''}
       ${(() => { const A = actifs.filter((c) => c.avoirs?.length); return A.length ? `<span>Clients ayant un avoir disponible</span><b>${A.length} · ${eur(A.reduce((s, c) => s + c.total_avoirs, 0))} d'avoirs · ${A.filter((c) => c.couverture === 'totale').length} dont l'impayé est entièrement couvert</b>` : ''; })()}
       <span>Prochain envoi possible</span><b>${dfr(R.creneau)} à 8 h · ${prochains.length} client(s)</b>
       ${parRetard.map(([n, k, m]) => `<span>Selon le retard : ${NIV(n)}</span><b>${k} facture(s) · ${eur(m)}</b>`).join('')}
@@ -243,16 +252,16 @@ function relancesView() {
       ${R.hors.sansEcheance ? `<span>Sans date d'échéance dans Archie (jamais relancées)</span><b>${R.hors.sansEcheance} facture(s) · ${eur(R.hors.totalSansEcheance)}</b>` : ''}
     </div></div>`;
   const q = Q.toLowerCase();
-  const L = R.clients.filter((c) => !Q || (c.client + ' ' + c.factures.map((f) => f.ref).join(' ')).toLowerCase().includes(q));
+  const L = R.clients.filter((c) => (!c.parti || S.voirPartis) && (!Q || (c.client + ' ' + c.factures.map((f) => f.ref).join(' ')).toLowerCase().includes(q)));
   h += `<table><thead><tr><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Niveau atteint</th><th>Prochaine relance</th><th class="num">Action</th></tr></thead><tbody>`;
   if (!L.length) h += `<tr><td colspan="7" class="empty">Aucune facture en retard.</td></tr>`;
   for (const c of L) {
     const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span> · ${esc(f.site)} · éch. ${dfr(f.echeance)} · ${eur(f.reste)}</div>`).join('') + (c.factures.length > 6 ? `<div class="sub">+ ${c.factures.length - 6} autre(s)</div>` : '');
-    h += `<tr class="${c.exclu ? 'err' : ''}"><td><div class="strong">${esc(c.client)}</div>${c.particulier ? '<span class="badge b-part">Particulier : pas de frais de 40 €</span> ' : ''}${c.exclu ? `<span class="badge b-refus">Exclu${c.exclu.motif ? ' : ' + esc(c.exclu.motif) : ''}</span>` : ''}${avoirClient(c)}
+    h += `<tr class="${c.exclu || c.parti ? 'err' : ''}"><td><div class="strong">${esc(c.client)}</div>${c.particulier ? '<span class="badge b-part">Particulier : pas de frais de 40 €</span> ' : ''}${c.parti ? `<span class="badge b-refus">${esc(RL.MOTIF_PARTI)} : non relancé</span> ` : ''}${c.exclu ? `<span class="badge b-refus">Exclu${c.exclu.motif ? ' : ' + esc(c.exclu.motif) : ''}</span>` : ''}${avoirClient(c)}
         ${c.contacts?.length ? `<div class="sub" title="Contacts de facturation Archie : seuls destinataires des relances">✉ ${esc(c.contacts.join(', '))}</div>` : '<div class="sub">aucun contact de facturation dans Archie</div>'}</td>
       <td class="facs">${facs}</td><td class="num strong">${eur(c.total)}</td><td class="num">${c.retard_max} j</td>
       <td>${c.niveau_atteint ? esc(NIV(c.niveau_atteint)) : '<span class="sub">aucune relance</span>'}</td>
-      <td>${c.exclu ? '<span class="sub">aucune (exclu)</span>' : c.prochaine_date ? `<span class="badge b-niv">${esc(NIV(c.prochain_niveau))}</span><div class="sub">le ${dfr(c.prochaine_date)} à 8 h</div>` : '—'}</td>
+      <td>${c.parti ? '<span class="sub">aucune (plus d\'abonnement)</span>' : c.exclu ? '<span class="sub">aucune (exclu)</span>' : c.prochaine_date ? `<span class="badge b-niv">${esc(NIV(c.prochain_niveau))}</span><div class="sub">le ${dfr(c.prochaine_date)} à 8 h</div>` : '—'}</td>
       <td class="num">${!c.group_uuid ? '' : c.exclu ? `<button class="btn sm" onclick="A.reintegrer('${c.group_uuid}')">Réintégrer</button>` : `<button class="btn sm danger" onclick="A.exclureBox('${c.group_uuid}')">Exclure</button>`}</td></tr>`;
   }
   return h + `</tbody></table>`;
@@ -478,7 +487,7 @@ async function afficherAnalyseEnregistree(ops) {
   // dernier calendrier des relances : affiché tout de suite, recalculé à la fin de la relecture d'Archie
   try {
     const [ctx, enr] = await Promise.all([D.contexte(sb), D.lireEnregistre(sb)]);
-    if (enr.factures.length) { S.relances = D.calculer(enr.factures, ctx, enr.calcule_le, enr.avoirs); S.facturesOuvertes = enr.factures; S.avoirs = enr.avoirs; }
+    if (enr.factures.length) { S.relances = D.calculer(enr.factures, ctx, enr.calcule_le, enr.avoirs, enr.partis); S.facturesOuvertes = enr.factures; S.avoirs = enr.avoirs; S.partis = enr.partis; }
   } catch (e) { console.warn('Relances enregistrées illisibles :', e.message); }
   S.analyse_le = new Date(S.releve.analyse_le);
   S.enregistree = true;
@@ -558,7 +567,12 @@ async function analyser({ arrierePlan = false } = {}) {
     const sansAvoirs = lots.filter((l) => !l.avoirs).map((l) => l.site);
     if (sansAvoirs.length) avert.push(`Avoirs non lus dans Archie (${sansAvoirs.join(', ')}) : les avoirs disponibles indiqués dans les relances peuvent être incomplets.`);
     const avoirs = lots.flatMap((l) => l.avoirs || (S.avoirs || []).filter((a) => a.space === l.space));
-    try { await calculerRelances(inv.filter((i) => ['open', 'partially_paid', 'processing_payment'].includes(i.state)), avoirs); } catch (e) { avert.push(`Relances non calculées : ${e.message}`); }
+    const ouvertes = inv.filter((i) => ['open', 'partially_paid', 'processing_payment'].includes(i.state));
+    // abonnements lus dans les 4 bâtiments : sinon on garde les clients partis connus du dernier calcul
+    const sansAbos = lots.filter((l) => !l.abonnements).map((l) => l.site);
+    if (sansAbos.length) avert.push(`Abonnements non lus dans Archie (${sansAbos.join(', ')}) : les clients sans abonnement en cours ne sont peut-être pas tous retirés des relances.`);
+    const partis = sansAbos.length ? S.partis || null : D.clientsPartis(ouvertes, lots.flatMap((l) => l.abonnements));
+    try { await calculerRelances(ouvertes, avoirs, partis); } catch (e) { avert.push(`Relances non calculées : ${e.message}`); }
     if (perime()) return;
     const decs = await toutLire(() => sb.from('decisions').select('op_id,refus,motif,annulation_demandee').order('op_id'));
     if (perime()) return;
@@ -1441,12 +1455,12 @@ function dejaView() {
   const partiel = (l) => (l.partiel || (l.detail || '').includes('ATTENTION :') ? 1 : 0);
   L.sort((a, b) => partiel(b) - partiel(a) || a.date.localeCompare(b.date));
   if (!L.length) return `<div class="empty">Aucune ligne.</div>`;
-  let h = `<table><thead><tr><th>Origine</th><th>Date</th><th class="num">Montant</th><th>Virement</th><th>Pointé sur</th><th class="num">Action</th></tr></thead><tbody>`;
+  let h = `<table><thead><tr><th>Origine</th><th>Date</th><th class="num">Montant</th><th>Virement</th><th>Pointé sur</th><th class="num"></th></tr></thead><tbody>`;
   for (const l of L) {
     const outil = l.origine === "Pointé par l'outil";
     h += `<tr><td><span class="badge ${outil ? 'b-outil' : 'b-archiem'}">${esc(l.origine)}</span>${partiel(l) ? '<div style="margin-top:4px"><span class="badge b-refus">Partiel</span></div>' : ''}</td><td class="date">${dfr(l.date)}</td><td class="num strong">${eur(l.credit)}</td>
       <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div><div class="sub">${esc(l.banque)}</div></td><td class="prop">${esc(l.detail)}</td>
-      <td class="num">${l.annulation ? '<span class="badge b-refus">Annulation demandée</span>' : `<button class="btn sm" onclick="A.annulerBox('${l.id}')">Annuler ce pointage</button>`}</td></tr>`;
+      <td class="num"><button class="link" onclick="A.annulerBox('${l.id}')" title="L'annulation d'un paiement se fait uniquement dans Archie">Comment annuler dans Archie ?</button></td></tr>`;
   }
   return h + `</tbody></table>`;
 }
@@ -1506,14 +1520,6 @@ async function remettre(id) {
   }
   render(); toast('Ligne remise à traiter');
 }
-async function demanderAnnulation(id) {
-  const l = S.lines.find((x) => x.id === id); if (!l) return;
-  const { error } = await sb.from('decisions').upsert({ op_id: id, refus: false, annulation_demandee: true, par: USER.id, par_email: USER.email, quand: new Date().toISOString() }, { onConflict: 'op_id' });
-  if (error) { toast(`Action impossible : ${error.message}`); return; }
-  l.annulation = true;
-  journal('annulation demandée', { op_id: id, montant: l.credit, resultat: "À annuler à la main dans Archie ; la ligne reviendra à l'analyse suivante" });
-  render();
-}
 
 // ============================================================================ fenêtres
 function confirmBox(title, html, okLabel, fn) {
@@ -1528,14 +1534,17 @@ function refuserBox(ids, what) {
   $('#mok').onclick = async () => { const m = $('#motif').value.trim(); closeM(); if (await refuser(ids, m)) toast('Ligne(s) mise(s) de côté'); };
   $('#mbg').classList.add('show');
 }
+/**
+ * Aide seulement : Archie ne permet pas d'annuler un paiement par l'API, donc l'outil ne propose aucune action d'annulation
+ * (demande de Charles, 30/11/2026 : un bouton « Annuler » laissait croire à une action dans Archie).
+ */
 function annulerBox(id) {
   const l = S.lines.find((x) => x.id === id);
-  $('#modal').innerHTML = `<h3>Annuler ce pointage</h3>
-    <p>Archie ne permet pas d'annuler un paiement automatiquement. Pour l'annuler :</p>
+  $('#modal').innerHTML = `<h3>Annuler un pointage : à faire dans Archie</h3>
+    <p>L'outil ne peut pas annuler un paiement : Archie ne le permet pas automatiquement. Pour l'annuler, dans Archie :</p>
     <div class="kv"><span>Virement</span><b>${eur(l.credit)} du ${dfr(l.date)}</b><span>Pointé sur</span><b>${esc(l.detail)}</b></div>
-    <p>1. Ouvrez la facture dans Archie, menu « Historique ».<br>2. Sur la ligne « Paiement », cliquez sur « … » puis annulez le paiement.<br>3. Cliquez sur « Actualiser » : la ligne reviendra dans « Prêt à pointer » ou « À vérifier ».</p>
-    <div class="row"><button class="btn" onclick="A.fermer()">Fermer</button><button class="btn primary" id="mok">Noter l'annulation demandée</button></div>`;
-  $('#mok').onclick = () => { closeM(); demanderAnnulation(id); };
+    <p>1. Ouvrez la facture, menu « Historique ».<br>2. Sur la ligne « Paiement », cliquez sur « … » puis annulez le paiement.<br>3. Revenez ici et cliquez sur « Actualiser » : la ligne reviendra dans « Prêt à pointer » ou « À vérifier ».</p>
+    <div class="row"><button class="btn primary" onclick="A.fermer()">Fermer</button></div>`;
   $('#mbg').classList.add('show');
 }
 function closeM() {
@@ -1558,6 +1567,7 @@ window.A = {
   togAll: (on) => { inTab('pret').filter(match).filter((l) => !isOk(l) && !isBusy(l)).forEach((l) => (on ? SEL.add(l.id) : SEL.delete(l.id))); renderBody(); },
   filtre: (k, v) => { FILT[k] = v; renderBody(); },
   pick: (id, on) => { if (on) PICK.add(id); else { PICK.delete(id); delete OVR[id]; } renderBody(); },
+  voirPartis: () => { if (S) { S.voirPartis = !S.voirPartis; renderBody(); } },
   choisir, montant, validerUne, refuserBox, annulerBox, impMontant, imputerBox, emailAvance, emailVirement, voirEmail,
   emails: () => { TAB = 'emails'; SEL = new Set(); render(); chargerEmails(); },
   periode: (k) => { JE.periode = k; renderBody(); },
