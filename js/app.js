@@ -1081,6 +1081,61 @@ function brouillonEmail(l) {
   };
 }
 
+/**
+ * Autres modèles d'email (demandes de Charles, 30/11/2026), proposés dans un menu au-dessus du message :
+ *   confirmation : virement non associé, demander au client s'il l'a fait pour cette facture et ce montant ;
+ *   complement   : le virement ne couvre pas tout, demander le complément ;
+ *   trop         : le virement dépasse le montant dû, annoncer le trop-perçu gardé au crédit du client.
+ * Chacun rappelle de mettre le numéro de facture en référence des virements. Sans facture identifiée, des [crochets] sont à compléter.
+ */
+function modelesEmail(l, b) {
+  const { aff, citees } = facturesDeLigne(l);
+  const fx = (aff.length ? aff : citees).filter((x) => x.ref);
+  const du = (x) => x.du ?? x.inv?.reste ?? x.montant ?? null;
+  const totalDu = fx.length && fx.every((x) => du(x) != null) ? r2(fx.reduce((s, x) => s + du(x), 0)) : null;
+  const libelle = String(l.texte || '').trim().slice(0, 140);
+  const recu = `Nous avons bien reçu votre virement du ${dfr(l.date)} d'un montant de ${eur(l.credit)} et nous vous en remercions.`;
+  const listeDu = fx.map((x) => `- ${x.ref}${du(x) != null ? ' : ' + eur(du(x)) : ''}`).join('\n');
+  const refTxt = fx.length === 1 ? fx[0].ref : fx.length ? fx.map((x) => x.ref).join(', ') : '[numéro de facture]';
+  const reference = `Pour faciliter le traitement de vos paiements, nous vous remercions d'indiquer à l'avenir le numéro de la facture en référence de vos virements${fx[0] ? ` (par exemple : ${fx[0].ref})` : ''} : cela nous permet d'associer chaque règlement à la bonne facture sans délai.`;
+  const texte = (P) => ['Bonjour,', ...P, 'Je reste bien entendu à votre écoute pour toute question.', 'Bien cordialement,'].join('\n\n');
+
+  // virement non associé : demander confirmation
+  const C = [`Nous avons reçu le ${dfr(l.date)} un virement de ${eur(l.credit)}${libelle ? ` (libellé : « ${libelle} »)` : ''}, que nous ne parvenons pas à associer à l'une de vos factures.`];
+  if (fx.length === 1) C.push(`Pourriez-vous nous confirmer que vous avez effectué ce virement pour régler la facture ${fx[0].ref}${du(fx[0]) != null ? ` d'un montant de ${eur(du(fx[0]))}` : ''} ? Nous l'affecterons dès réception de votre réponse.`);
+  else if (fx.length > 1) C.push(`Pourriez-vous nous confirmer que vous avez effectué ce virement pour régler les factures suivantes ?\n${listeDu}\nNous l'affecterons dès réception de votre réponse.`);
+  else C.push("Pourriez-vous nous confirmer qu'il s'agit bien d'un règlement de votre part et nous indiquer la ou les factures concernées ? Nous l'affecterons dès réception de votre réponse.");
+  C.push(reference);
+
+  // complément de virement requis
+  const reste = totalDu != null ? r2(totalDu - l.credit) : null;
+  const resteTxt = reste != null && reste > 0 ? eur(reste) : '[montant restant]';
+  const K = [recu];
+  if (fx.length === 1) K.push(`Il concerne la facture ${fx[0].ref}, dont le montant dû est de ${du(fx[0]) != null ? eur(du(fx[0])) : '[montant dû]'} : il reste donc ${resteTxt} à régler.`);
+  else if (fx.length > 1) K.push(`Il concerne les factures suivantes :\n${listeDu}\nsoit ${totalDu != null ? eur(totalDu) : '[montant dû]'} au total : il reste donc ${resteTxt} à régler.`);
+  else K.push(`Il ne couvre cependant pas la totalité du montant dû : il reste ${resteTxt} à régler sur la facture [numéro de facture].`);
+  K.push(`Merci d'effectuer ce complément de virement en indiquant le numéro de facture (${refTxt}) en référence : cela nous permettra de l'associer immédiatement à votre règlement.`);
+
+  // trop-perçu
+  const surplus = totalDu != null ? r2(l.credit - totalDu) : null;
+  const surplusTxt = surplus != null && surplus > 0 ? eur(surplus) : '[montant du trop-perçu]';
+  const T = [recu];
+  if (fx.length === 1) T.push(`Il a été affecté à la facture ${fx[0].ref}, dont le montant dû était de ${du(fx[0]) != null ? eur(du(fx[0])) : '[montant dû]'}.`);
+  else if (fx.length > 1) T.push(`Il a été affecté aux factures suivantes :\n${listeDu}`);
+  T.push(`Le montant reçu dépasse de ${surplusTxt} le montant dû : cette somme est conservée à votre crédit et sera déduite de votre prochaine facture, sauf demande contraire de votre part.`);
+  T.push(reference);
+
+  return [
+    { id: 'motif', libelle: `Selon le motif (${l.probleme})`, objet: b.objet, texte: b.texte, motif: l.probleme, factures: b.refs },
+    { id: 'confirmation', libelle: 'Virement non associé : demander la facture concernée', motif: 'Demande de confirmation du virement', factures: fx.map((x) => x.ref),
+      objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} : pouvez-vous nous confirmer la facture concernée ?`, texte: texte(C) },
+    { id: 'complement', libelle: 'Complément de virement requis', motif: 'Complément de virement demandé', factures: fx.map((x) => x.ref),
+      objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} : complément${reste > 0 ? ` de ${eur(reste)}` : ''} à régler`, texte: texte(K) },
+    { id: 'trop', libelle: 'Trop-perçu', motif: 'Trop-perçu signalé', factures: fx.map((x) => x.ref),
+      objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} : trop-perçu${surplus > 0 ? ` de ${eur(surplus)}` : ''}`, texte: texte(T) },
+  ];
+}
+
 function emailVirement(id) {
   const l = S.lines.find((x) => x.id === id); if (!l) return;
   const b = brouillonEmail(l);
@@ -1091,13 +1146,15 @@ function emailVirement(id) {
     cle: l.id, type: 'virement', op_id: l.id, motif: l.probleme, client, group_uuid: invs[0]?.group_uuid || null,
     factures: b.refs, montant: l.credit, date_virement: l.date, destinataires: [...new Set(invs.flatMap((i) => i.contacts || []))], aChercher,
     objet: b.objet, texte: b.texte,
+    modeles: modelesEmail(l, b),
     resume: `<span>Virement</span><b>${eur(l.credit)} du ${dfr(l.date)}</b><span>Motif</span><b>${esc(l.probleme)}${isOk(l) ? ' · pointé' : ''}</b>${client ? `<span>Client</span><b>${esc(client)}</b>` : ''}`,
   });
 }
 
 /** Fenêtre d'email : destinataires, objet et texte modifiables, puis « Envoyer ». */
 function emailBox(ctx) {
-  const d = BROUILLONS[ctx.cle] || (BROUILLONS[ctx.cle] = { a: ctx.destinataires.join(', '), objet: ctx.objet, texte: ctx.texte, copie: true, service: ctx.service || RL.SERVICE_DEFAUT, modifieA: false, nouveau: true });
+  const d = BROUILLONS[ctx.cle] || (BROUILLONS[ctx.cle] = { a: ctx.destinataires.join(', '), objet: ctx.objet, texte: ctx.texte, copie: true, service: ctx.service || RL.SERVICE_DEFAUT, modifieA: false, nouveau: true, modele: ctx.modeles?.[0]?.id || null, parModele: {} });
+  const modeles = ctx.modeles || [];
   const repris = !d.nouveau; d.nouveau = false;
   const m = $('#modal');
   m.className = 'modal large'; m.dataset.cle = ctx.cle;
@@ -1105,6 +1162,7 @@ function emailBox(ctx) {
     <div class="kv">${ctx.resume}</div>
     ${(ctx.type === 'avance' ? aEnvoye(ctx.avance_id, 'avance_id') : aEnvoye(ctx.op_id)) ? `<div class="warn">Un email a déjà été envoyé pour cette ligne : vérifiez le journal avant d'en envoyer un autre.</div>` : ''}
     <div class="emailform">
+      ${modeles.length > 1 ? `<label for="em-modele">Modèle</label><select class="t" id="em-modele">${modeles.map((x) => `<option value="${x.id}" ${x.id === d.modele ? 'selected' : ''}>${esc(x.libelle)}</option>`).join('')}</select>` : ''}
       <label for="em-a">À <span class="sub" id="em-a-info"></span></label>
       <input class="t" id="em-a" value="${esc(d.a)}" placeholder="adresse@client.fr, autre@client.fr" autocomplete="off">
       <label for="em-objet">Objet</label><input class="t" id="em-objet" value="${esc(d.objet)}" maxlength="200">
@@ -1128,6 +1186,14 @@ function emailBox(ctx) {
   $('#em-copie').addEventListener('change', sauver);
   $('#em-a').addEventListener('input', () => { d.modifieA = true; });
   $('#em-reset')?.addEventListener('click', () => { delete BROUILLONS[ctx.cle]; emailBox(ctx); });
+  // changer de modèle : le texte en cours est gardé pour ce modèle, l'autre reprend là où on l'avait laissé (ou le texte proposé)
+  $('#em-modele')?.addEventListener('change', (e) => {
+    sauver(); d.parModele[d.modele] = { objet: d.objet, texte: d.texte };
+    d.modele = e.target.value;
+    const mo = modeles.find((x) => x.id === d.modele), deja = d.parModele[d.modele];
+    d.objet = deja?.objet ?? mo.objet; d.texte = deja?.texte ?? mo.texte;
+    $('#em-objet').value = d.objet; $('#em-texte').value = d.texte;
+  });
   $('#em-ok').onclick = () => envoyerEmail(ctx, d);
   $('#mbg').classList.add('show');
   const info = (t) => { if (m.dataset.cle === ctx.cle && $('#em-a-info')) $('#em-a-info').textContent = t; };
@@ -1164,8 +1230,9 @@ async function envoyerEmail(ctx, d) {
   let data = null, msg = null;
   try {
     const r = await sb.functions.invoke('email-client', { body: {
-      quoi: 'envoyer', type: ctx.type, op_id: ctx.op_id, avance_id: ctx.avance_id, releve_id: S?.releve?.id, motif: ctx.motif,
-      client: ctx.client, group_uuid: ctx.group_uuid, factures: ctx.factures, montant: ctx.montant, date_virement: ctx.date_virement,
+      quoi: 'envoyer', type: ctx.type, op_id: ctx.op_id, avance_id: ctx.avance_id, releve_id: S?.releve?.id,
+      motif: (ctx.modeles || []).find((x) => x.id === d.modele)?.motif ?? ctx.motif,
+      client: ctx.client, group_uuid: ctx.group_uuid, factures: (ctx.modeles || []).find((x) => x.id === d.modele)?.factures ?? ctx.factures, montant: ctx.montant, date_virement: ctx.date_virement,
       destinataires: dest, copie_moi: d.copie, objet: d.objet.trim(), texte: d.texte, service: (d.service || '').trim() || RL.SERVICE_DEFAUT,
     } });
     if (r.error) {
