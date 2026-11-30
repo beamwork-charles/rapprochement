@@ -1008,7 +1008,7 @@ function emailAvance(id) {
   emailBox({
     cle: 'av-' + a.id, type: 'avance', avance_id: a.id, op_id: a.op_id, motif: 'Avance (trop-perçu)', client: a.client, group_uuid: a.group_uuid,
     factures: refs, montant: Number(a.montant), date_virement: a.date_virement, destinataires: e.destinataires || [], aChercher: [],
-    objet: e.objet || `Votre virement du ${dfr(a.date_virement)} — trop-perçu de ${eur(a.montant)}`,
+    objet: e.objet || `Votre virement du ${dfr(a.date_virement)} // trop-perçu de ${eur(a.montant)}`,
     texte: String(e.texte || '').replace(/(Bien cordialement,)[\s\S]*$/, '$1'), // ancienne signature nominative → celle du service
     resume: `<span>Client</span><b>${esc(a.client || '—')}</b><span>Avance</span><b>${eur(a.montant)} · virement du ${dfr(a.date_virement)}</b>`,
   });
@@ -1093,7 +1093,7 @@ function brouillonEmail(l) {
   if (consigne) P.push(`Afin que vos règlements soient traités correctement par notre comptabilité, merci d'indiquer à l'avenir le numéro de chaque facture réglée dans le libellé de vos virements${exemple ? ` (par exemple : ${exemple})` : ''}.`);
   const refs = (aff.length ? aff : citees).map((x) => x.ref);
   return {
-    objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)}${refs.length ? ' — ' + refs.slice(0, 3).join(', ') + (refs.length > 3 ? '…' : '') : ''}`,
+    objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)}${refs.length ? ' // ' + refs.slice(0, 3).join(', ') + (refs.length > 3 ? '…' : '') : ''}`,
     // la signature (service + logo The Bureau) est ajoutée par la fonction d'envoi
     texte: ['Bonjour,', ...P, 'Je reste bien entendu à votre écoute pour toute question.', 'Bien cordialement,'].join('\n\n'),
     refs, aff, citees,
