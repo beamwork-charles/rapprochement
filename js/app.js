@@ -758,7 +758,7 @@ function render() {
     ${tile('verif', 'À vérifier', verifTodo.length + orphTodo.length + (S.avances || []).length, verifTodo.reduce((x, l) => x + l.credit, 0), 'Une décision est nécessaire')}
     ${tile('cote', 'Mis de côté', sums.cote.n, sums.cote.a, 'Carte, titres-resto, interne, refusés')}
     ${tile('deja', 'Déjà pointé', sums.deja.n, sums.deja.a, 'Pointé avant cette passe')}
-    ${tile('relances', 'Relances', S.relances ? S.relances.clients.filter((c) => !c.exclu).length : '—', S.relances ? S.relances.clients.filter((c) => !c.exclu).reduce((s, c) => s + c.total, 0) : 0, 'Clients en retard (lecture seule)')}
+    ${tile('relances', 'Relances', S.relances ? S.relances.clients.filter((c) => !c.exclu && !c.parti).length : '—', S.relances ? S.relances.clients.filter((c) => !c.exclu && !c.parti).reduce((s, c) => s + c.total, 0) : 0, 'Clients en retard (lecture seule)')}
   </div>
   <div class="ctl ${okCtl ? 'ok' : 'ko'}">Contrôle : ${S.lines.length} encaissements · ${eur(tot)} · <b>${okCtl ? 'tous répartis dans les 4 onglets ✓' : 'écart ' + eur(tot - totTabs)}</b></div>`;
   h += `<div class="tools"><input class="search" id="q" placeholder="Rechercher un client, une facture, un montant…" value="${esc(Q)}">
