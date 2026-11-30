@@ -1072,7 +1072,8 @@ function brouillonEmail(l) {
   } else if (k === 'different' && citees.length) {
     P.push(`Son montant ne correspond cependant pas à vos factures en attente de règlement :\n${liste(citees, (x) => (x.montant != null ? eur(x.montant) : ''))}\nPourriez-vous nous indiquer à quelle(s) facture(s) ce virement se rapporte ? Nous l'affecterons dès réception de votre réponse.`);
   } else {
-    P.push(`Nous ne parvenons pas à l'associer à une facture (libellé du virement : « ${l.texte.slice(0, 140)} »). Pourriez-vous nous indiquer à quelle(s) facture(s) il se rapporte ? Nous l'affecterons dès réception de votre réponse.`);
+    // le libellé du virement n'est jamais cité (il peut venir d'un autre payeur) : on demande au client ses propres informations
+    P.push("Nous ne parvenons pas à l'associer à une facture. Pourriez-vous nous indiquer à quelle(s) facture(s) il se rapporte ? Nous l'affecterons dès réception de votre réponse.");
   }
   const exemple = (aff[0] || citees[0])?.ref;
   if (consigne) P.push(`Afin que vos règlements soient traités correctement par notre comptabilité, merci d'indiquer à l'avenir le numéro de chaque facture réglée dans le libellé de vos virements${exemple ? ` (par exemple : ${exemple})` : ''}.`);
@@ -1097,19 +1098,21 @@ function modelesEmail(l, b) {
   const fx = (aff.length ? aff : citees).filter((x) => x.ref);
   const du = (x) => x.du ?? x.inv?.reste ?? x.montant ?? null;
   const totalDu = fx.length && fx.every((x) => du(x) != null) ? r2(fx.reduce((s, x) => s + du(x), 0)) : null;
-  const libelle = String(l.texte || '').trim().slice(0, 140);
   const recu = `Nous avons bien reçu votre virement du ${dfr(l.date)} d'un montant de ${eur(l.credit)} et nous vous en remercions.`;
   const listeDu = fx.map((x) => `- ${x.ref}${du(x) != null ? ' : ' + eur(du(x)) : ''}`).join('\n');
   const refTxt = fx.length === 1 ? fx[0].ref : fx.length ? fx.map((x) => x.ref).join(', ') : '[numéro de facture]';
   const reference = `Pour faciliter le traitement de vos paiements, nous vous remercions d'indiquer à l'avenir le numéro de la facture en référence de vos virements${fx[0] ? ` (par exemple : ${fx[0].ref})` : ''} : cela nous permet d'associer chaque règlement à la bonne facture sans délai.`;
   const texte = (P) => ['Bonjour,', ...P, 'Je reste bien entendu à votre écoute pour toute question.', 'Bien cordialement,'].join('\n\n');
 
-  // virement non associé : demander confirmation
-  const C = [`Nous avons reçu le ${dfr(l.date)} un virement de ${eur(l.credit)}${libelle ? ` (libellé : « ${libelle} »)` : ''}, que nous ne parvenons pas à associer à l'une de vos factures.`];
-  if (fx.length === 1) C.push(`Pourriez-vous nous confirmer que vous avez effectué ce virement pour régler la facture ${fx[0].ref}${du(fx[0]) != null ? ` d'un montant de ${eur(du(fx[0]))}` : ''} ? Nous l'affecterons dès réception de votre réponse.`);
-  else if (fx.length > 1) C.push(`Pourriez-vous nous confirmer que vous avez effectué ce virement pour régler les factures suivantes ?\n${listeDu}\nNous l'affecterons dès réception de votre réponse.`);
-  else C.push("Pourriez-vous nous confirmer qu'il s'agit bien d'un règlement de votre part et nous indiquer la ou les factures concernées ? Nous l'affecterons dès réception de votre réponse.");
-  C.push(reference);
+  // virement non identifié (demande de Charles, 30/11/2026) : ne jamais citer le libellé ni la date du virement reçu (il peut
+  // venir d'un autre payeur) ; dire que plusieurs virements de ce montant pourraient correspondre et demander au client les
+  // informations de SON virement, avec une capture d'écran
+  const C = [];
+  if (fx.length === 1) C.push(`Nous avons reçu plusieurs virements de ${eur(l.credit)} qui pourraient correspondre au règlement de votre facture ${fx[0].ref}, et nous ne parvenons pas à identifier celui qui provient de vous.`);
+  else if (fx.length > 1) C.push(`Nous avons reçu plusieurs virements de ${eur(l.credit)} qui pourraient correspondre au règlement de vos factures suivantes, et nous ne parvenons pas à identifier celui qui provient de vous :\n${listeDu}`);
+  else C.push(`Nous avons reçu plusieurs virements de ${eur(l.credit)} et nous ne parvenons pas à identifier celui qui provient de vous, ni la facture qu'il règle.`);
+  C.push("Pourriez-vous nous communiquer la date et le libellé de votre virement, le nom du titulaire du compte émetteur ou toute autre information utile, accompagnés si possible d'une capture d'écran de l'ordre de virement ? Nous l'affecterons dès réception de votre réponse.");
+  C.push(`Afin d'éviter cette situation, nous vous remercions de préciser à l'avenir le numéro de facture dans le libellé de vos virements${fx[0] ? ` (par exemple : ${fx[0].ref})` : ''}.`);
 
   // complément de virement requis
   const reste = totalDu != null ? r2(totalDu - l.credit) : null;
@@ -1131,8 +1134,8 @@ function modelesEmail(l, b) {
 
   return [
     { id: 'motif', libelle: `Selon le motif (${l.probleme})`, objet: b.objet, texte: b.texte, motif: l.probleme, factures: b.refs },
-    { id: 'confirmation', libelle: 'Virement non associé : demander la facture concernée', motif: 'Demande de confirmation du virement', factures: fx.map((x) => x.ref),
-      objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} : pouvez-vous nous confirmer la facture concernée ?`, texte: texte(C) },
+    { id: 'confirmation', libelle: 'Virement non identifié : demander le libellé et une capture', motif: 'Demande d’identification du virement', factures: fx.map((x) => x.ref),
+      objet: fx.length === 1 ? `Votre règlement de la facture ${fx[0].ref} : merci de nous aider à l'identifier` : `Votre virement de ${eur(l.credit)} : merci de nous aider à l'identifier`, texte: texte(C) },
     { id: 'complement', libelle: 'Complément de virement requis', motif: 'Complément de virement demandé', factures: fx.map((x) => x.ref),
       objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} : complément${reste > 0 ? ` de ${eur(reste)}` : ''} à régler`, texte: texte(K) },
     { id: 'trop', libelle: 'Trop-perçu', motif: 'Trop-perçu signalé', factures: fx.map((x) => x.ref),
