@@ -223,17 +223,16 @@ export function haussesFacturees(lignes, aujourdhui) {
   return out;
 }
 
-/**
- * Prix payé à une date : le prix de base moins la remise d'Archie (en %), tant qu'elle court (le jour de fin de remise inclus).
- * Une remise terminée à la date donnée ne compte plus : c'est le cas de ZS, dont la remise de 5 % s'arrête le 31/12/2026.
- */
+/** Prix payé à une date : le prix de base moins la remise d'Archie (en %), tant qu'elle court (le jour de fin de remise inclus). */
 export const prixNetAu = (prix, date, remise, finRemise) =>
   remise > 0 && remise < 100 && (!finRemise || date <= finRemise) ? prix * (1 - remise / 100) : prix;
 
 /**
  * Prochaine hausse du prix de base inscrite dans la grille de prix d'Archie (et la dernière déjà appliquée).
- * Le pourcentage et le prix net (« net ») tiennent compte de la remise : à la date de la hausse, la remise peut être terminée
- * (le prix de base seul serait alors faux). « a » reste le prix de base de la grille (comparé aux plafonds de tarif).
+ * Règle de Charles (30/11/2026) : la revalorisation porte sur le prix de base ; la remise (5, 10, 15 %…) et sa date de fin
+ * sont un autre sujet, ignoré ici. Seule exception : une grille qui semble baisser alors qu'une remise court, parce que le
+ * nouveau prix y a été saisi remise comprise (ZS : remise de 5 % jusqu'au 31/12/2026, prix du 01/01/2027 = loyer net +3 %).
+ * Le pourcentage compare alors les prix payés avant et après. « a » reste le prix de la grille (comparé aux plafonds de tarif).
  */
 export function hausses(grille, aujourdhui, remise = null, finRemise = null) {
   const g = (grille || []).filter((x) => x && x[0] && x[1] != null).sort((a, b) => a[0].localeCompare(b[0]));
@@ -244,8 +243,9 @@ export function hausses(grille, aujourdhui, remise = null, finRemise = null) {
   for (let i = 1; i < passees.length; i++) if (passees[i][1] > passees[i - 1][1]) derniere = passees[i][0];
   let prochaine = null;
   if (suivante && actuel) {
-    const avant = prixNetAu(actuel, aujourdhui, remise, finRemise), apres = prixNetAu(suivante[1], suivante[0], remise, finRemise);
-    prochaine = { date: suivante[0], de: actuel, a: suivante[1], pct: arrondi(100 * (apres / avant - 1)), net: arrondi(apres) };
+    let pct = 100 * (suivante[1] / actuel - 1);
+    if (pct <= 0 && remise > 0) pct = 100 * (prixNetAu(suivante[1], suivante[0], remise, finRemise) / prixNetAu(actuel, aujourdhui, remise, finRemise) - 1);
+    prochaine = { date: suivante[0], de: actuel, a: suivante[1], pct: arrondi(pct) };
   }
   return { prochaine, derniere };
 }
@@ -413,23 +413,11 @@ export function revalorisations(clients, aujourdhui, regles = [], verifies = [])
       const plusTroisPourcent = plafondTarif != null
         ? Math.max(0, Math.round(Math.min(prixContrat * 0.03, plafondTarif - prixContrat) * 100) / 100)
         : Math.round(a.loyer * 3) / 100;
-      // Hausse à appliquer à une date : +3 % sur le prix de base (avant remise, règle de Charles), la remise continuant de s'appliquer
-      // tant qu'elle court : le prix payé monte alors aussi de 3 %. Si la remise se termine avant cette date, le nouveau prix est le
-      // prix de base +3 % sans remise (hausse plus forte que 3 %). Les plafonds de tarif ne changent pas.
-      const hausseAu = (date) => {
-        const d = date > aujourdhui ? date : aujourdhui;
-        const remiseFinie = plafondTarif == null && a.remise > 0 && a.fin_remise && a.fin_remise >= aujourdhui && a.fin_remise < d && Number(a.prix) > 0;
-        if (!remiseFinie) return { gain: plusTroisPourcent, motif: null };
-        return {
-          gain: Math.max(0, Math.round((Number(a.prix) * 1.03 - a.loyer) * 100) / 100),
-          motif: `Remise de ${a.remise} % terminée le ${dfrLocal(a.fin_remise)} : le nouveau prix est celui sans remise`,
-        };
-      };
       if (auPlafondTarif && !a.prochaine_hausse) {
         statut = 'bloquee'; motif = `Au tarif plafond (${plafondTarif} € HT / mois) : plus de revalorisation`;
       } else if (a.prochaine_hausse && (!echue || a.prochaine_hausse.date <= ajouterJours(aujourdhui, A_PROGRAMMER_JOURS))) {
         statut = 'programmee'; anniv = a.prochaine_hausse.date;
-        gain = Math.round(a.loyer * a.prochaine_hausse.pct) / 100; // pct net de remise : voir hausses()
+        gain = Math.round(a.loyer * a.prochaine_hausse.pct) / 100; // pct du prix de base (cas ZS : voir hausses())
         const attendue = echue || suivante;
         if (attendue && Math.abs(ecart(a.prochaine_hausse.date, attendue)) > TOLERANCE_JOURS) {
           motif = `Programmée au ${dfrLocal(a.prochaine_hausse.date)}, attendue le ${dfrLocal(attendue)} (${derniere ? '12 mois après la dernière hausse' : 'anniversaire du contrat'})`;
@@ -445,14 +433,13 @@ export function revalorisations(clients, aujourdhui, regles = [], verifies = [])
       } else if (r?.pas_avant && r.pas_avant > limite) {
         statut = 'bloquee'; motif = `Pas de hausse avant le ${dfrLocal(r.pas_avant)}`; anniv = r.pas_avant;
       } else if (echue && !(a.fin && a.fin < echue)) {
-        statut = 'en_retard'; anniv = echue; retard = ecart(aujourdhui, echue); ({ gain, motif } = hausseAu(aujourdhui));
+        statut = 'en_retard'; anniv = echue; retard = ecart(aujourdhui, echue); gain = plusTroisPourcent;
       } else if (suivante && a.fin && a.fin < suivante) {
         statut = 'se_termine';
       } else if (suivante && suivante <= limite) {
-        statut = 'a_programmer'; ({ gain, motif } = hausseAu(suivante));
+        statut = 'a_programmer'; gain = plusTroisPourcent;
       } else if (suivante && preavis && ajouterMois(suivante, -preavis) <= limite) {
-        statut = 'a_prevenir'; ({ gain, motif } = hausseAu(suivante));
-        motif = `Préavis de ${preavis} mois : prévenir le client avant le ${dfrLocal(ajouterMois(suivante, -preavis))}` + (motif ? ' — ' + motif : '');
+        statut = 'a_prevenir'; gain = plusTroisPourcent; motif = `Préavis de ${preavis} mois : prévenir le client avant le ${dfrLocal(ajouterMois(suivante, -preavis))}`;
       } else statut = 'a_jour';
       rows.push({
         cle: c.cle, client: c.nom, contrat: a.nom, batiment: a.batiment, cat: a.cat, bureaux: a.bureaux,
