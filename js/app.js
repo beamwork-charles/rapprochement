@@ -150,6 +150,165 @@ function avoirClient(c) {
   return `<div class="avoir ${c.couverture === 'totale' ? 'tout' : ''}" title="${esc(refs)}">Avoir disponible : <b>${eur(c.total_avoirs)}</b> — ${portee}<div class="sub">${esc(refs)}</div></div>`;
 }
 
+// ---- relances envoyées à la main (étape 1, demande de Charles du 30/11/2026) : fonction « relance », rien d'automatique
+const NIVEAU_MODELE = { niveau1: 1, niveau2: 2, niveau3: 3, niveau4: 4, niveau4_particulier: 4, ultime: 5 };
+const ECART_RELANCES = 7; // jours au moins entre deux relances d'un même client
+/**
+ * Relance proposée, progressive : le niveau qui suit la dernière relance réellement envoyée (premier contact : rappel courtois,
+ * ou relance simple au-delà de 7 jours de retard), au plus tôt 7 jours après la précédente (3 jours ouvrés après le niveau 4).
+ * Le retard reste affiché et la personne peut toujours choisir un autre modèle.
+ */
+function relanceProposee(c, aujourdhui) {
+  const n = c.niveau_atteint || 0;
+  const niveau = n === 0 ? (c.retard_max > 7 ? 2 : 1) : Math.min(n + 1, 5);
+  const code = niveau === 5 ? 'ultime' : niveau === 4 && c.particulier ? 'niveau4_particulier' : `niveau${niveau}`;
+  let des = aujourdhui;
+  if (c.date_atteint) des = n >= 4 ? RL.ajouterOuvres(c.date_atteint, 3) : RL.ajouterJours(c.date_atteint, ECART_RELANCES);
+  return { niveau, code, des: des > aujourdhui ? des : aujourdhui, aRelancer: des <= aujourdhui };
+}
+const libModele = (code) => (code === 'ultime' ? 'Ultime relance' : code === 'niveau4_particulier' ? 'Niveau 4 · dernier rappel (particulier)' : NIV(NIVEAU_MODELE[code]));
+
+/** Historique d'un client : relances et emails envoyés par l'outil, rappels faits par Archie (du plus récent au plus ancien). */
+async function historiqueClient(c) {
+  const out = [];
+  if (c.group_uuid) {
+    const [em, rel] = await Promise.all([
+      sb.from('emails_envoyes').select('id,cree_le,envoye_le,type,motif,niveau,objet,destinataires,copie,repondre_a,pieces_jointes,par_email,statut,erreur,factures,client,montant,date_virement')
+        .eq('group_uuid', c.group_uuid).order('cree_le', { ascending: false }).limit(100),
+      sb.from('relances').select('id,niveau,quand,statut,par_email,destinataires,email_id,mode').eq('group_uuid', c.group_uuid).order('quand', { ascending: false }).limit(100),
+    ]);
+    if (em.error) throw new Error(em.error.message);
+    for (const e of em.data || []) {
+      if (!(S.emails || []).some((x) => x.id === e.id)) S.emails = [...(S.emails || []), e]; // pour « voir l'email »
+      const test = /^Test/.test(e.motif || '');
+      out.push({ quand: e.envoye_le || e.cree_le, type: e.type === 'relance' ? (test ? 'test' : 'relance') : 'email', niveau: e.type === 'relance' && !test && e.statut === 'ok' ? e.niveau : null,
+        libelle: e.motif || e.objet, a: e.destinataires || [], par: e.par_email, statut: e.statut, email_id: e.id, rib: (e.pieces_jointes || []).length > 0, repondre: e.repondre_a });
+    }
+    for (const r of rel.data || []) if (!r.email_id && r.statut === 'envoye') out.push({ quand: r.quand, type: 'relance', niveau: r.niveau, libelle: `Relance ${NIV(r.niveau)}`, a: r.destinataires || [], par: r.par_email, statut: 'ok' });
+  }
+  for (const d of new Set(c.factures.flatMap((f) => f.rappels_archie || []))) out.push({ quand: d, type: 'archie', libelle: "Rappel automatique d'Archie", a: [], statut: 'archie' });
+  return out.sort((a, b) => String(b.quand).localeCompare(String(a.quand)));
+}
+function ligneHistorique(h) {
+  const statut = h.statut === 'ok' ? (h.type === 'test' ? '<span class="badge b-inconnu">Test</span>' : '<span class="badge b-ok">Envoyé</span>')
+    : h.statut === 'erreur' ? '<span class="badge b-partiel">Échec</span>' : h.statut === 'archie' ? '<span class="badge b-archiem">Archie</span>' : '<span class="badge b-inconnu">En cours</span>';
+  const quand = /T/.test(String(h.quand)) ? quandFr(h.quand) : dfr(h.quand);
+  return `<tr><td class="date">${quand}</td><td><div>${esc(h.libelle || '')}${h.par ? ` <span class="sub">par ${esc(nomDepuisEmail(h.par))}</span>` : ''}</div>
+    ${h.a.length || h.email_id ? `<div class="sub">${h.a.length ? `à ${esc(h.a.join(', '))}` : ''}${h.rib ? ' · RIB joint' : ''}${h.repondre ? ` · réponses à ${esc(h.repondre)}` : ''}${h.email_id ? ` · <button class="link" onclick="A.voirEmail(${h.email_id})">voir l'email</button>` : ''}</div>` : ''}</td>
+    <td class="num">${statut}</td></tr>`;
+}
+async function historiqueBox(g) {
+  const c = S.relances?.clients.find((x) => x.group_uuid === g); if (!c) return;
+  const m = $('#modal'); m.className = 'modal large'; m.dataset.cle = '';
+  m.innerHTML = `<h3>Historique · ${esc(c.client)}</h3><p class="sub">Chargement…</p>`;
+  $('#mbg').classList.add('show');
+  let H = [];
+  try { H = await historiqueClient(c); } catch (e) { m.innerHTML = `<h3>Historique · ${esc(c.client)}</h3><div class="errmsg">Historique illisible : ${esc(e.message)}</div><div class="row"><button class="btn" onclick="A.fermer()">Fermer</button></div>`; return; }
+  m.innerHTML = `<h3>Historique · ${esc(c.client)}</h3>
+    <div class="kv"><span>Reste dû</span><b>${eur(c.total)} · ${c.factures.length} facture(s) en retard</b><span>Dernière relance</span><b>${c.niveau_atteint ? `${esc(NIV(c.niveau_atteint))} le ${dfr(c.date_atteint)}` : 'aucune'}</b></div>
+    ${H.length ? `<table><tbody>${H.map(ligneHistorique).join('')}</tbody></table>` : '<p class="sub">Aucune relance, aucun email et aucun rappel Archie pour ce client.</p>'}
+    <div class="row"><button class="btn" onclick="A.fermer()">Fermer</button>${!c.exclu && !c.parti && c.group_uuid ? `<button class="btn primary" onclick="A.relanceBox('${c.group_uuid}')">Relancer</button>` : ''}</div>`;
+}
+
+/** Ajoute ou retire la phrase annonçant le RIB (juste avant « Bien cordialement, »). */
+function phraseRib(texte, avec) {
+  const p = S.rib?.mention; if (!p) return texte;
+  if (!avec) return texte.replace(p, '').replace(/\n{3,}/g, '\n\n');
+  if (texte.includes(p)) return texte;
+  const i = texte.lastIndexOf('Bien cordialement');
+  return i >= 0 ? `${texte.slice(0, i)}${p}\n\n${texte.slice(i)}` : `${texte}\n\n${p}`;
+}
+async function relanceBox(g) {
+  const R = S.relances, c = R?.clients.find((x) => x.group_uuid === g); if (!c || !c.group_uuid || EMAIL_EN_COURS) return;
+  const m = $('#modal'); m.className = 'modal large'; m.dataset.cle = 'relance:' + g;
+  m.innerHTML = `<h3>Relancer ${esc(c.client)}</h3><p class="sub">Préparation…</p>`;
+  $('#mbg').classList.add('show');
+  let H = [];
+  try { if (!S.modeles) await chargerModeles(); H = await historiqueClient(c); } catch (e) { m.innerHTML = `<h3>Relancer ${esc(c.client)}</h3><div class="errmsg">${esc(e.message)}</div><div class="row"><button class="btn" onclick="A.fermer()">Fermer</button></div>`; return; }
+  const auj = R.aujourdhui, p = relanceProposee(c, auj);
+  const dejaAujourdhui = H.some((h) => h.type === 'relance' && h.statut === 'ok' && /T/.test(String(h.quand)) && jourParis(h.quand) === auj);
+  const trame = (S.modeles.find((x) => x.code === 'ultime') || {}).corps || '';
+  const histoNiveaux = H.filter((h) => h.niveau).map((h) => ({ niveau: h.niveau, date: jourParis(h.quand) })).reverse();
+  const d = { code: p.code, a: (c.contacts || []).join(', '), repondre: USER.email, rib: Boolean(S.rib), copie: false, service: RL.SERVICE_DEFAUT, renvoi: false };
+  const remplir = () => {
+    const mo = S.modeles.find((x) => x.code === d.code) || {};
+    const v = RL.variablesRelance(c, auj, histoNiveaux, trame, d.rib && S.rib ? S.rib.mention : '');
+    v.signature = ''; // la fonction d'envoi pose la signature (service + logo)
+    d.objet = RL.rendreModele(mo.objet || '', v); d.texte = RL.rendreModele(mo.corps || '', v).replace(/\s+$/, '');
+    d.statutModele = mo.statut;
+  };
+  remplir();
+  const codes = ['niveau1', 'niveau2', 'niveau3', c.particulier ? 'niveau4_particulier' : 'niveau4', 'ultime'];
+  const ferme = !S.relancesManuelles;
+  m.innerHTML = `<h3>Relancer ${esc(c.client)}</h3>
+    <div class="kv"><span>Reste dû</span><b>${eur(c.total)} · ${c.factures.length} facture(s) · retard ${c.retard_max} j</b>
+      <span>Dernière relance</span><b>${c.niveau_atteint ? `${esc(NIV(c.niveau_atteint))} le ${dfr(c.date_atteint)}` : 'aucune'}</b>
+      <span>Proposé</span><b>${esc(libModele(p.code))}${p.aRelancer ? '' : ` · normalement pas avant le ${dfr(p.des)}`}</b></div>
+    ${ferme ? `<div class="warn">L'envoi des relances aux clients n'est pas encore ouvert : seul « M'envoyer un test » est possible pour l'instant.</div>` : ''}
+    ${c.couverture ? `<div class="warn">Un avoir disponible ${c.couverture === 'totale' ? 'couvre tout l\'impayé' : 'couvre une partie de l\'impayé'} : imputez-le dans Archie avant de relancer.</div>` : ''}
+    ${dejaAujourdhui ? `<div class="warn">Ce client a déjà été relancé aujourd'hui. <label class="check" style="margin-top:6px"><input type="checkbox" id="rl-renvoi"> Envoyer quand même</label></div>` : ''}
+    <div class="emailform">
+      <label for="rl-modele">Modèle</label><select class="t" id="rl-modele">${codes.map((k) => `<option value="${k}" ${k === d.code ? 'selected' : ''}>${esc(libModele(k))}${k === p.code ? ' (proposé)' : ''}</option>`).join('')}</select>
+      <label for="rl-a">À</label><input class="t" id="rl-a" value="${esc(d.a)}" placeholder="adresse@client.fr" autocomplete="off">
+      <label for="rl-rep">Réponses à</label><input class="t" id="rl-rep" value="${esc(d.repondre)}" autocomplete="off">
+      <label for="rl-objet">Objet</label><input class="t" id="rl-objet" value="${esc(d.objet)}" maxlength="200">
+      <label for="rl-texte">Message</label><textarea id="rl-texte" rows="16">${esc(d.texte)}</textarea>
+      <label for="rl-service">Signature</label><input class="t" id="rl-service" list="em-services" value="${esc(d.service)}" maxlength="60">
+      <datalist id="em-services">${RL.SERVICES.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
+      ${S.rib ? `<label class="check"><input type="checkbox" id="rl-rib" checked> Joindre le RIB Themis Banque (PDF)</label>` : '<p class="sub">Aucun RIB actif à joindre.</p>'}
+      <label class="check"><input type="checkbox" id="rl-copie"> M'envoyer une copie (${esc(USER.email)})</label>
+      <p class="sub"><span id="rl-statut">${d.statutModele === 'valide' ? '' : 'Texte par défaut encore en brouillon : relisez-le avant d\'envoyer. '}</span>Expéditeur : The Bureau &lt;comptabilite@notifications.thebureau.paris&gt;.</p>
+      <div class="errmsg" id="rl-err"></div>
+    </div>
+    <div class="row"><button class="link" onclick="A.historiqueBox('${c.group_uuid}')">Historique</button><span class="spacer"></span><button class="btn" onclick="A.fermer()">Annuler</button>
+      <button class="btn" id="rl-test">M'envoyer un test</button><button class="btn primary" id="rl-ok" ${ferme ? 'disabled title="Envoi aux clients pas encore ouvert"' : ''}>Envoyer la relance</button></div>`;
+  const lire = () => {
+    d.a = $('#rl-a').value; d.repondre = $('#rl-rep').value.trim().toLowerCase(); d.objet = $('#rl-objet').value; d.texte = $('#rl-texte').value;
+    d.service = $('#rl-service').value.trim() || RL.SERVICE_DEFAUT; d.copie = $('#rl-copie').checked; d.renvoi = Boolean($('#rl-renvoi')?.checked);
+  };
+  $('#rl-modele').addEventListener('change', (e) => {
+    lire(); d.code = e.target.value; remplir();
+    $('#rl-objet').value = d.objet; $('#rl-texte').value = d.texte;
+    $('#rl-statut').textContent =d.statutModele === 'valide' ? '' : 'Texte par défaut encore en brouillon : relisez-le avant d\'envoyer. ';
+  });
+  $('#rl-rib')?.addEventListener('change', (e) => { lire(); d.rib = e.target.checked; $('#rl-texte').value = d.texte = phraseRib(d.texte, d.rib); });
+  $('#rl-test').onclick = () => { lire(); envoyerRelance(c, d, true); };
+  $('#rl-ok').onclick = () => { lire(); envoyerRelance(c, d, false); };
+}
+async function envoyerRelance(c, d, test) {
+  if (EMAIL_EN_COURS) return;
+  const err = (t) => { const e = $('#rl-err'); if (e) e.textContent = t; };
+  const dest = adresses(d.a);
+  if (!test && !dest.length) return err('Indiquez au moins une adresse email.');
+  const fausse = [...(test ? [] : dest), d.repondre].find((x) => !EMAIL_RE.test(x));
+  if (fausse) return err(`Adresse non valide : ${fausse}`);
+  if (!d.repondre.endsWith('@thebureau.paris')) return err('Les réponses doivent arriver à une adresse @thebureau.paris.');
+  if (/\{[a-z_]+\}/.test(d.objet + d.texte)) return err('Le texte contient encore une variable entre accolades : complétez-la avant d\'envoyer.');
+  const b = $(test ? '#rl-test' : '#rl-ok'), libelle = b.textContent;
+  EMAIL_EN_COURS = true; b.disabled = true; b.textContent = 'Envoi…'; err('');
+  let data = null, msg = null;
+  try {
+    const r = await sb.functions.invoke('relance', { body: {
+      quoi: 'envoyer', test, group_uuid: c.group_uuid, client: c.client, modele: d.code,
+      factures: c.factures.map((f) => ({ uuid: f.uuid, space: f.space, ref: f.ref, reste: f.reste })),
+      destinataires: dest, repondre_a: d.repondre, copie_moi: d.copie, joindre_rib: Boolean(d.rib && S.rib),
+      objet: d.objet.trim(), texte: d.texte, service: d.service, confirme_renvoi: d.renvoi,
+    } });
+    if (r.error) { const j = await r.error.context?.json?.().catch(() => null); msg = j?.error || r.error.message; data = j; } else data = r.data;
+  } catch (e) { msg = e.message; } finally { EMAIL_EN_COURS = false; }
+  if (data?.email) S.emails = [...(S.emails || []).filter((e) => e.id !== data.email.id), data.email];
+  if (b.isConnected) { b.disabled = test ? false : !S.relancesManuelles; b.textContent = libelle; }
+  if (!msg && data?.email?.statut === 'ok') {
+    journal(test ? 'test de relance' : 'relance envoyée', { resultat: `${c.client} · ${libModele(d.code)} · ${test ? USER.email : dest.join(', ')}` });
+    if (test) { err(''); toast(`Test envoyé à ${USER.email}`); return; }
+    closeM(); toast(`Relance envoyée à ${dest.join(', ')}`);
+    try { await calculerRelances(S.facturesOuvertes.filter((f) => f.state !== 'paid')); } catch (e) { console.warn('Relances non recalculées :', e.message); }
+    renderBody();
+    return;
+  }
+  err(`${test ? 'Test non envoyé' : 'Relance non envoyée'} : ${msg || 'réponse illisible'}`);
+}
+
 // ---- textes des relances (à valider avant tout envoi)
 async function chargerModeles() {
   const { data, error } = await sb.from('modeles_relances').select('*').order('ordre');
@@ -158,6 +317,9 @@ async function chargerModeles() {
   // nouveau RIB joint aux relances (parametres.relances_rib) : phrase {rib} et nom de la pièce jointe pour l'aperçu
   const { data: rib } = await sb.from('parametres').select('valeur').eq('cle', 'relances_rib').maybeSingle();
   S.rib = rib?.valeur?.actif ? rib.valeur : null;
+  // envoi des relances aux clients : fermé tant que Charles ne l'a pas ouvert (seul le test vers soi-même est possible)
+  const { data: ouvert } = await sb.from('parametres').select('valeur').eq('cle', 'relances_manuelles_actives').maybeSingle();
+  S.relancesManuelles = ouvert?.valeur === true;
 }
 function exempleClient(code) {
   const C = (S.relances?.clients || []).filter((c) => !c.exclu && !c.parti);
@@ -253,16 +415,16 @@ function relancesView() {
     </div></div>`;
   const q = Q.toLowerCase();
   const L = R.clients.filter((c) => (!c.parti || S.voirPartis) && (!Q || (c.client + ' ' + c.factures.map((f) => f.ref).join(' ')).toLowerCase().includes(q)));
-  h += `<table><thead><tr><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Niveau atteint</th><th>Prochaine relance</th><th class="num">Action</th></tr></thead><tbody>`;
+  h += `<table><thead><tr><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th><th class="num">Action</th></tr></thead><tbody>`;
   if (!L.length) h += `<tr><td colspan="7" class="empty">Aucune facture en retard.</td></tr>`;
   for (const c of L) {
     const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span> · ${esc(f.site)} · éch. ${dfr(f.echeance)} · ${eur(f.reste)}</div>`).join('') + (c.factures.length > 6 ? `<div class="sub">+ ${c.factures.length - 6} autre(s)</div>` : '');
     h += `<tr class="${c.exclu || c.parti ? 'err' : ''}"><td><div class="strong">${esc(c.client)}</div>${c.particulier ? '<span class="badge b-part">Particulier : pas de frais de 40 €</span> ' : ''}${c.parti ? `<span class="badge b-refus">${esc(RL.MOTIF_PARTI)} : non relancé</span> ` : ''}${c.exclu ? `<span class="badge b-refus">Exclu${c.exclu.motif ? ' : ' + esc(c.exclu.motif) : ''}</span>` : ''}${avoirClient(c)}
         ${c.contacts?.length ? `<div class="sub" title="Contacts de facturation Archie : seuls destinataires des relances">✉ ${esc(c.contacts.join(', '))}</div>` : '<div class="sub">aucun contact de facturation dans Archie</div>'}</td>
       <td class="facs">${facs}</td><td class="num strong">${eur(c.total)}</td><td class="num">${c.retard_max} j</td>
-      <td>${c.niveau_atteint ? esc(NIV(c.niveau_atteint)) : '<span class="sub">aucune relance</span>'}</td>
-      <td>${c.parti ? '<span class="sub">aucune (plus d\'abonnement)</span>' : c.exclu ? '<span class="sub">aucune (exclu)</span>' : c.prochaine_date ? `<span class="badge b-niv">${esc(NIV(c.prochain_niveau))}</span><div class="sub">le ${dfr(c.prochaine_date)} à 8 h</div>` : '—'}</td>
-      <td class="num">${!c.group_uuid ? '' : c.exclu ? `<button class="btn sm" onclick="A.reintegrer('${c.group_uuid}')">Réintégrer</button>` : `<button class="btn sm danger" onclick="A.exclureBox('${c.group_uuid}')">Exclure</button>`}</td></tr>`;
+      <td>${c.niveau_atteint ? `${esc(NIV(c.niveau_atteint))}<div class="sub">le ${dfr(c.date_atteint)}</div>` : '<span class="sub">aucune relance</span>'}</td>
+      <td>${c.parti ? '<span class="sub">aucune (plus d\'abonnement)</span>' : c.exclu ? '<span class="sub">aucune (exclu)</span>' : (() => { const p = relanceProposee(c, R.aujourdhui); return `<span class="badge b-niv">${esc(libModele(p.code))}</span><div class="sub">${p.aRelancer ? 'à relancer' : `pas avant le ${dfr(p.des)}`}</div>`; })()}</td>
+      <td class="num" style="white-space:nowrap">${!c.group_uuid ? '' : `${!c.exclu && !c.parti ? `<button class="btn sm primary" onclick="A.relanceBox('${c.group_uuid}')">Relancer</button> ` : ''}<button class="btn sm" onclick="A.historiqueBox('${c.group_uuid}')">Historique</button> ${c.exclu ? `<button class="btn sm" onclick="A.reintegrer('${c.group_uuid}')">Réintégrer</button>` : `<button class="btn sm danger" onclick="A.exclureBox('${c.group_uuid}')">Exclure</button>`}`}</td></tr>`;
   }
   return h + `</tbody></table>`;
 }
@@ -1599,6 +1761,7 @@ window.A = {
   togAll: (on) => { inTab('pret').filter(match).filter((l) => !isOk(l) && !isBusy(l)).forEach((l) => (on ? SEL.add(l.id) : SEL.delete(l.id))); renderBody(); },
   filtre: (k, v) => { FILT[k] = v; renderBody(); },
   pick: (id, on) => { if (on) PICK.add(id); else { PICK.delete(id); delete OVR[id]; } renderBody(); },
+  relanceBox, historiqueBox,
   voirPartis: () => { if (S) { S.voirPartis = !S.voirPartis; renderBody(); } },
   choisir, montant, validerUne, refuserBox, annulerBox, impMontant, imputerBox, emailAvance, emailVirement, voirEmail,
   emails: () => { TAB = 'emails'; SEL = new Set(); render(); chargerEmails(); },
