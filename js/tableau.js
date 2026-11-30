@@ -623,11 +623,14 @@ function lignesRevaloTable() {
 }
 
 // ---------------------------------------------------------------------------- plan
-// Plans d'étage tirés des plans d'architecte (PDF) : murs vectoriels et forme réelle de chaque bureau, en points de page
-// recadrés (géométrie en base, fonction « tableau »). Chaque bureau prend la couleur de son occupation calculée depuis
-// Archie (onglet Occupation), avec la légende du classeur « TB - The Bureau ».
+// Plans d'étage redessinés d'après le plan schématique « Plan occupation The Bureau » (PDF) : fonds fixes (communs,
+// circulations, salles), murs, libellés et forme de chaque bureau, en points de page (géométrie en base, fonction
+// « tableau »). Chaque bureau prend la couleur de son occupation calculée depuis Archie (onglet Occupation).
 const PLAN_STATUTS = { occupe: 'Occupé', se_libere: 'Sur le départ', arrive: 'Signé', libre: 'Libre', inconnu: 'Non trouvé dans Archie', attente: 'Occupation en cours de chargement' };
-const PLAN_COUL = { occupe: ['#EF8080', '#7F1D1D'], se_libere: ['#F8B4A0', '#9A3412'], arrive: ['#C4EDB0', '#166534'], libre: ['#7CCF8E', '#14532D'], inconnu: ['#FFFFFF', '#6B7280'], attente: ['#F3F4F6', '#6B7280'] };
+const PLAN_COUL = { occupe: ['#F4A6A6', '#7F1D1D'], se_libere: ['#FBC9A8', '#9A3412'], arrive: ['#D9F2C4', '#166534'], libre: ['#B7E4C7', '#14532D'], inconnu: ['#FFFFFF', '#6B7280'], attente: ['#F3F4F6', '#6B7280'] };
+const couleurSure = (c, defaut) => (/^#[0-9a-f]{3,8}$/i.test(String(c)) ? c : defaut);
+/** Numéro d'un étage du plan : « 4E ÉTAGE » → 4, « RDC » → 0. */
+const numEtage = (titre) => (/^RDC/i.test(titre) ? 0 : Number((String(titre).match(/^(\d+)/) || [])[1] ?? -1));
 const normCode = (s) => String(s ?? '').toUpperCase().replace(/\s+/g, '');
 /** Nombre de bureaux d'une zone du plan, comme la colonne « Nb bureaux » du classeur : 0 pour un poste de co-résident, 2 pour « A404-405 ». */
 const nbBureauxZone = (code) => (/^P\d{1,2}$/i.test(normCode(code)) ? 0 : Math.max(1, codes(code).length));
@@ -673,6 +676,7 @@ function etatZone(code, bat) {
 function comptesEtage(e, bat) {
   let occupes = 0, libres = 0;
   for (const z of e.bureaux) {
+    if (z.code.startsWith('ZONE:')) continue;
     const st = etatZone(z.code, bat)?.statut; const nb = nbBureauxZone(z.code);
     if (st === 'occupe' || st === 'se_libere') occupes += nb; else if (st === 'libre' || st === 'arrive') libres += nb;
   }
@@ -683,53 +687,75 @@ function comptesEtage(e, bat) {
   return { occupes, libres };
 }
 
+/** Bureaux Archie du bâtiment que le plan ne dessine pas, rangés par étage (chiffre des centaines du code : A407 → 4). */
+function absentsPlan(P) {
+  const D = OCC?.inst?.donnees; const par = new Map(); if (!D) return par;
+  const space = BATIMENTS.find((b) => b.code === P.batiment)?.space;
+  const vus = new Set(P.etages.flatMap((e) => e.bureaux.flatMap((z) => codes(z.code))));
+  for (const u of D.unites.filter((x) => x.space === space)) {
+    const cs = codes(u.nom); if (!cs.length || cs.some((c) => vus.has(c))) continue;
+    const n = Number(cs[0].charAt(1));
+    if (!par.has(n)) par.set(n, []); par.get(n).push(u.nom);
+  }
+  return par;
+}
+
+/** Dessin d'un étage : fonds fixes, bureaux colorés selon Archie (code et client), murs, libellés fixes. */
+function dessinEtage(e, bat, occ) {
+  const fonds = (e.fonds || []).map((f) => `<path d="${esc(f.d)}" fill="${couleurSure(f.c, '#EEF0F3')}"/>`).join('');
+  const bureaux = e.bureaux.map((z) => {
+    const [lx, ly] = [Number(z.lab[0]), Number(z.lab[1])];
+    if (z.code.startsWith('ZONE:')) { // zone sans bureau (hot desking) : neutre, non cliquable
+      return `<g class="zone"><path d="${esc(z.d)}" fill="#ECE7F6"/><text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="central" fill="#5B21B6" style="font-size:5.5px">${esc(z.code.slice(5))}</text></g>`;
+    }
+    const s = etatZone(z.code, bat);
+    const st = s?.statut || (occ ? 'inconnu' : 'attente');
+    const [fond, encre] = PLAN_COUL[st];
+    const cle = `${bat}|${z.code}`;
+    const etiq = String(z.code).replace(/^[A-D](?=\d)/, '');
+    const larg = Number(z.larg) || 20, haut = Number(z.haut) || 12;
+    const fs = Math.max(4.2, Math.min(8, (larg / Math.max(3, etiq.length)) * 1.5, haut * 0.45));
+    // nom du client sous le code quand la place le permet, raccourci à la largeur du bureau
+    const max = Math.floor(larg / (fs * 0.33));
+    const nomClient = s?.client && haut > fs * 2.6 && larg > 22 ? (s.client.length > max ? s.client.slice(0, Math.max(4, max) - 1) + '…' : s.client) : '';
+    const titre = `${z.code} · ${PLAN_STATUTS[st]}${s?.client ? ' · ' + s.client : ''}`;
+    return `<g class="pz${PLAN_CHOIX === cle ? ' choisi' : ''}" data-pz="${esc(cle)}" data-st="${st}" data-q="${esc((z.code + ' ' + (s?.client || '')).toLowerCase())}"><title>${esc(titre)}</title>
+      <path d="${esc(z.d)}" fill="${fond}"${st === 'inconnu' ? ' class="inconnu"' : ''}/>
+      <text x="${lx}" y="${(ly - (nomClient ? fs * 0.35 : 0)).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-weight="650" fill="${encre}" style="font-size:${fs.toFixed(1)}px">${esc(etiq)}</text>${nomClient ? `
+      <text x="${lx}" y="${(ly + fs * 0.95).toFixed(1)}" text-anchor="middle" dominant-baseline="central" fill="${encre}" style="font-size:${(fs * 0.6).toFixed(1)}px;opacity:.85">${esc(nomClient)}</text>` : ''}</g>`;
+  }).join('');
+  // murs (traits foncés) et cloisons entre bureaux (traits fins) du plan d'origine
+  const traits = (e.traits || []).map((t) => { const mur = t.c === '#111827'; return `<path d="${esc(t.d)}" fill="none" stroke="${mur ? '#374151' : couleurSure(t.c, '#4B5563')}" stroke-width="${mur ? 1 : 0.45}" stroke-linecap="square"/>`; }).join('');
+  const textes = (e.textes || []).map((t) => `<text x="${Number(t.x)}" y="${Number(t.y)}" fill="#6B7280" style="font-size:${Math.min(Number(t.s) || 6, 6)}px">${esc(t.t)}</text>`).join('');
+  return `<svg class="plan" viewBox="${Number(e.x)} ${Number(e.y)} ${Number(e.l)} ${Number(e.h)}" role="img" aria-label="${esc(e.titre)}">${fonds}${bureaux}${traits}${textes}</svg>`;
+}
+
 function vuePlan() {
   if (!PLANS) return attente('Chargement des plans…');
   if (!PLANS.length) return `<div class="empty">Aucun plan enregistré.</div>`;
   const P = PLANS.find((p) => p.batiment === PLAN_BAT) || PLANS[0];
-  if (!P.etages?.[0]?.bureaux || P.etages[0].fonds) return `<div class="empty">Plans en cours de mise à jour, rechargez la page dans un instant.</div>`;
+  if (!P.etages?.[0]?.fonds) return `<div class="empty">Plans en cours de mise à jour, rechargez la page dans un instant.</div>`;
   const B = BATIMENTS.find((b) => b.code === P.batiment);
   const occ = OCC?.inst?.donnees;
-  let h = tete('Plan', 'Plans des étages d\'après les plans d\'architecte, colorés selon l\'occupation Archie. Cliquez un bureau pour le détail.',
+  const ABS = absentsPlan(P);
+  const etages = P.etages.map((e) => ({ ...e, absents: ABS.get(numEtage(e.titre)) || [] }));
+  let h = tete('Plan', 'Plans des étages d\'après le plan d\'occupation The Bureau, colorés selon l\'occupation Archie. Cliquez un bureau pour le détail.',
     OCC ? fraicheur(OCC.inst?.calcule_le, OCC.maj, OCC.erreurMaj, 'b-occ-actualiser', OCC.progression) : '');
-  const tot = P.etages.reduce((a, e) => { const c = comptesEtage(e, P.batiment); return { o: a.o + c.occupes, l: a.l + c.libres }; }, { o: 0, l: 0 });
+  const tot = etages.reduce((a, e) => { const c = comptesEtage(e, P.batiment); return { o: a.o + c.occupes, l: a.l + c.libres }; }, { o: 0, l: 0 });
   h += `<div class="filtres">
     <span class="segments">${PLANS.map((p) => `<button class="${p.batiment === P.batiment ? 'on' : ''}" data-pbat="${p.batiment}">${p.batiment}</button>`).join('')}</span>
     <input class="search" id="pq" placeholder="Bureau, client…" value="${esc(PLAN_Q)}">
     ${choix('PLAN_STATUT', PLAN_STATUT, [['tous', 'Tous les statuts'], ['libre', 'Libres'], ['se_libere', 'Sur le départ'], ['arrive', 'Signés'], ['occupe', 'Occupés']])}
     <span class="compte-res">${esc(B?.nom || '')}${occ ? ` · ${tot.o} occupés · ${tot.l} libres` : ''}</span></div>
-    <div class="legende" style="margin:0 0 14px">${['occupe', 'se_libere', 'arrive', 'libre'].map((s) => `<span><i style="background:${PLAN_COUL[s][0]}"></i>${PLAN_STATUTS[s]}</span>`).join('')}</div>
+    <div class="legende" style="margin:0 0 14px">${['occupe', 'se_libere', 'arrive', 'libre'].map((s) => `<span><i style="background:${PLAN_COUL[s][0]}"></i>${PLAN_STATUTS[s]}</span>`).join('')}<span><i style="background:#DCE6F1"></i>Salle de réunion</span><span><i style="background:#DADDE2"></i>Communs</span></div>
     <div class="etages">`;
-  for (const e of P.etages) {
+  for (const e of etages) {
     const c = comptesEtage(e, P.batiment);
-    if (e.sansPlan) { // étage dont le plan d'architecte ne situe pas les bureaux : liste seule
-      h += `<div class="etage"><div class="etage-t"><b>${esc(e.titre.charAt(0) + e.titre.slice(1).toLowerCase())}</b><span class="sub">${c.occupes} occupé${c.occupes > 1 ? 's' : ''} · ${c.libres} libre${c.libres > 1 ? 's' : ''}</span></div>
-        <div class="sub" style="margin-bottom:8px">Plan d'étage non disponible.</div><div style="display:flex;flex-direction:column;gap:4px">${(e.absents || []).map((code) => { const s = etatZone(code, P.batiment); return `<span class="statut ${s?.statut || ''}">${esc(code)}${s?.client ? ' · ' + esc(s.client) : ''}</span>`; }).join('')}</div></div>`;
-      continue;
-    }
-    const fsz = Math.min(e.l, e.h * 1.5) / 22, trait = e.l / 320;
-    const bureaux = e.bureaux.map((z) => {
-      const s = etatZone(z.code, P.batiment);
-      const st = s?.statut || (occ ? 'inconnu' : 'attente');
-      const [fond, encre] = PLAN_COUL[st];
-      const cle = `${P.batiment}|${z.code}`;
-      const titre = `${z.code} · ${PLAN_STATUTS[st]}${s?.client ? ' · ' + s.client : ''}`;
-      const etiquette = String(z.code).replace(/^[A-D](?=\d)/, '');
-      const taille = Math.min(fsz, (z.larg || fsz * 4) / Math.max(3, etiquette.length) * 1.6);
-      return `<g class="pz${PLAN_CHOIX === cle ? ' choisi' : ''}" data-pz="${esc(cle)}" data-st="${st}" data-q="${esc((z.code + ' ' + (s?.client || '')).toLowerCase())}"><title>${esc(titre)}</title>
-        ${z.polys.map((p) => `<path d="M${p.map((q) => `${Number(q[0])} ${Number(q[1])}`).join('L')}Z" fill="${fond}"${st === 'inconnu' ? ' stroke-dasharray="3 2"' : ''}/>`).join('')}
-        <text x="${Number(z.lab[0])}" y="${Number(z.lab[1])}" text-anchor="middle" dominant-baseline="central" font-weight="700" fill="${encre}" style="font-size:${taille.toFixed(1)}px">${esc(etiquette)}</text></g>`;
-    }).join('');
-    // murs dessinés en traits : épaisseur du PDF, mais au moins ~1 px une fois le plan réduit
-    const traits = (e.traits || []).map((t) => `<path d="${esc(t.d)}" fill="none" stroke="#3A3F47" stroke-width="${Math.max(Number(t.ep), e.l / 380).toFixed(2)}" stroke-linecap="square"/>`).join('');
-    // bureaux de l'étage que le plan ne situe pas : listés sous le dessin avec leur statut
-    const absents = (e.absents || []).filter((code) => !/^P\d/.test(code)).map((code) => { const s = etatZone(code, P.batiment); return `<span class="statut ${s?.statut || ''}">${esc(code)}${s?.client ? ' · ' + esc(s.client) : ''}</span>`; });
-    const postes = (e.absents || []).filter((code) => /^P\d/.test(code)).sort((x, y) => x.localeCompare(y, 'fr', { numeric: true }));
-    const postesOcc = postes.filter((code) => ['occupe', 'se_libere'].includes(etatZone(code, P.batiment)?.statut)).length;
-    h += `<div class="etage"><div class="etage-t"><b>${esc(e.titre.charAt(0) + e.titre.slice(1).toLowerCase())}</b><span class="sub">${c.occupes} occupé${c.occupes > 1 ? 's' : ''} · ${c.libres} libre${c.libres > 1 ? 's' : ''}</span></div>
-      <svg class="plan" viewBox="0 0 ${Number(e.l)} ${Number(e.h)}" style="--trait:${trait.toFixed(2)}">${e.sol ? `<path class="sol" d="${esc(e.sol)}"/>` : ''}${bureaux}<path class="mur" d="${esc(e.murs)}"/>${traits}</svg>
-      ${absents.length ? `<div class="sub" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:4px 12px">Non situés sur ce plan : ${absents.join('')}</div>` : ''}
-      ${postes.length ? `<div class="sub" style="margin-top:6px">Postes co-résidents ${esc(postes[0])}–${esc(postes[postes.length - 1])} : <b>${postesOcc}</b> occupés sur ${postes.length}</div>` : ''}</div>`;
+    // bureaux d'Archie que le plan ne dessine pas : listés sous le dessin avec leur statut
+    const absents = e.absents.map((code) => { const s = etatZone(code, P.batiment); return `<span class="statut ${s?.statut || ''}">${esc(code)}${s?.client ? ' · ' + esc(s.client) : ''}</span>`; });
+    h += `<div class="etage${Number(e.l) / Number(e.h) > 1.8 ? ' large' : ''}"><div class="etage-t"><b>${esc(e.titre.charAt(0) + e.titre.slice(1).toLowerCase())}</b><span class="sub">${c.occupes} occupé${c.occupes > 1 ? 's' : ''} · ${c.libres} libre${c.libres > 1 ? 's' : ''}</span></div>
+      ${dessinEtage(e, P.batiment, occ)}
+      ${absents.length ? `<div class="sub" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:4px 12px">Non situés sur ce plan : ${absents.join('')}</div>` : ''}</div>`;
   }
   return h + '</div><div id="plan-detail"></div><div style="height:80px"></div>';
 }
