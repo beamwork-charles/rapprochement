@@ -1324,13 +1324,34 @@ function propsFor(l) {
   if (PICK.has(l.id)) return []; // « Choisir une autre facture » ouvert sans choix : la proposition écartée ne part pas
   return (l.props || []).map((p) => ({ uuid: p.uuid, space: p.space, montant: p.montant, ref: p.ref, client: p.client }));
 }
+/**
+ * Une facture proposée : son montant TTC (demande de Charles, 30/11/2026), puis, seulement s'il y a lieu, ce qui était déjà réglé,
+ * la part de ce virement quand elle diffère du dû, et ce qui restera à régler.
+ */
+function ligneProposition(p) {
+  const ttc = p.ttc != null && Number(p.ttc) > 0 ? Number(p.ttc) : null;
+  const deja = ttc != null ? r2(ttc - p.reste_avant) : 0;
+  const details = [];
+  if (deja > 0.005) details.push(`déjà réglé ${eur(deja)}`);
+  if (Math.abs(p.montant - p.reste_avant) > 0.005) details.push(`ce virement : ${eur(p.montant)}`);
+  if (p.reste_apres > 0.005) details.push(`reste ${eur(p.reste_apres)}`);
+  return `<div><span class="ref">${esc(p.ref)}</span> · <span class="cli" title="${esc(p.client)}">${esc(p.client)}</span> · <b>${eur(ttc ?? p.reste_avant)}</b>${details.length ? ` <span class="sub">(${details.join(' · ')})</span>` : ''}</div>`;
+}
+/** Avoirs Archie encore disponibles pour le client des factures proposées : signalés dans la proposition (demande de Charles). */
+function avoirsProposition(l) {
+  const groupes = new Set((l.props || []).map((p) => S.toutesFactures?.get(p.ref)?.group_uuid).filter(Boolean));
+  const A = (S.avoirs || []).filter((a) => a.group_uuid && groupes.has(a.group_uuid) && a.reste > 0.005);
+  if (!A.length) return '';
+  const total = r2(A.reduce((s, a) => s + a.reste, 0));
+  return `<div class="avoir">Avoir disponible : <b>${eur(total)}</b><div class="sub">${A.map((a) => `${esc(a.ref || 'sans numéro')}${a.site ? ` (${esc(a.site)})` : ''} · ${eur(a.reste)}`).join(', ')}</div></div>`;
+}
 /** Ce qui reste à affecter sur un virement : son montant moins les paiements déjà enregistrés pour lui (pointage incomplet). */
 const resteAAffecter = (l) => Math.round((l.credit - (act(l)?.paiements || []).reduce((s, p) => s + Number(p.montant || 0), 0)) * 100) / 100;
 function proposition(l) {
   if (isOk(l)) return (act(l).paiements || []).map((p) => `<div class="prop"><span class="ref">${esc(p.ref)}</span> · ${eur(p.montant)}</div>`).join('');
   const o = OVR[l.id];
   if (!PICK.has(l.id) && (l.props || []).length) {
-    return `<div class="prop">${l.props.map((p) => `<div><span class="ref">${esc(p.ref)}</span> · <span class="cli" title="${esc(p.client)}">${esc(p.client)}</span> · <b>${eur(p.montant)}</b>${p.reste_apres > 0.005 ? ` <span class="sub">(reste ${eur(p.reste_apres)})</span>` : ''}</div>`).join('')}</div>
+    return `<div class="prop">${l.props.map(ligneProposition).join('')}</div>${avoirsProposition(l)}
       <button class="link" onclick="A.pick('${l.id}',true)">Choisir une autre facture</button>`;
   }
   const v = o && o.label ? o.label : '';
