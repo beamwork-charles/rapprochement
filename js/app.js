@@ -2,8 +2,8 @@
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
 import { lireReleve } from './releve.js?v=20261127-10';
 import * as E from './engine.js?v=20261127-10';
-import * as RL from './relances.js?v=20261127-10';
-import * as D from './relances-donnees.js?v=20261127-10';
+import * as RL from './relances.js?v=20261130-1';
+import * as D from './relances-donnees.js?v=20261130-1';
 
 const C = window.CONFIG || {};
 const XLSX = window.XLSX;
@@ -150,6 +150,9 @@ async function chargerModeles() {
   const { data, error } = await sb.from('modeles_relances').select('*').order('ordre');
   if (error) throw new Error(error.message);
   S.modeles = data;
+  // nouveau RIB joint aux relances (parametres.relances_rib) : phrase {rib} et nom de la pièce jointe pour l'aperçu
+  const { data: rib } = await sb.from('parametres').select('valeur').eq('cle', 'relances_rib').maybeSingle();
+  S.rib = rib?.valeur?.actif ? rib.valeur : null;
 }
 function exempleClient(code) {
   const C = (S.relances?.clients || []).filter((c) => !c.exclu);
@@ -161,12 +164,13 @@ function apercu(m) {
   const c = exempleClient(m.code);
   if (!c) return '<span class="sub">Aucun client en retard pour l\'aperçu.</span>';
   const trame = (S.modeles.find((x) => x.code === 'ultime') || {}).corps || '';
-  const v = RL.variablesRelance(c, S.relances.creneau, [], trame);
+  const v = RL.variablesRelance(c, S.relances.creneau, [], trame, m.destinataire !== 'interne' && S.rib ? S.rib.mention : '');
   const objet = $(`#mo-${m.code}`)?.value ?? m.objet, corps = $(`#mc-${m.code}`)?.value ?? m.corps;
   return `<div class="sub">Aperçu avec ${esc(c.client)} (envoi le ${dfr(S.relances.creneau)})</div>
     <div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:6px;background:#fff">
       <div class="strong" style="margin-bottom:8px">${esc(RL.rendreModele(objet, v))}</div>
-      <div style="white-space:pre-wrap;font-size:13px">${esc(RL.rendreModele(corps, v))}</div></div>`;
+      <div style="white-space:pre-wrap;font-size:13px">${esc(RL.rendreModele(corps, v))}</div>
+      ${m.destinataire !== 'interne' && S.rib ? `<div class="sub" style="margin-top:8px">📎 Pièce jointe : ${esc(S.rib.nom)}</div>` : ''}</div>`;
 }
 function textesView() {
   if (!S.modeles) return `<div class="empty">Chargement des textes…</div>`;
@@ -1172,6 +1176,7 @@ function emailBox(ctx) {
         <datalist id="em-services">${RL.SERVICES.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
         <div class="sig"><b id="em-sig">${esc(d.service || RL.SERVICE_DEFAUT)}</b><img src="img/the-bureau.png" width="160" height="37" alt="The Bureau"></div>
         <div class="sub">Ajoutée sous « Bien cordialement, » à l'envoi.</div></div>
+      <label class="check"><input type="checkbox" id="em-rib" ${d.rib ? 'checked' : ''}> Joindre le nouveau RIB (Themis Banque, PDF)</label>
       <label class="check"><input type="checkbox" id="em-copie" ${d.copie ? 'checked' : ''}> M'envoyer une copie (${esc(USER.email)})</label>
       <p class="sub">Expéditeur : The Bureau &lt;comptabilite@notifications.thebureau.paris&gt; · les réponses arrivent à patrick.bellaiche@thebureau.paris</p>
       <div class="errmsg" id="em-err"></div>
@@ -1184,6 +1189,7 @@ function emailBox(ctx) {
   $('#em-service').addEventListener('input', sauver);
   for (const s of ['#em-a', '#em-objet', '#em-texte']) $(s).addEventListener('input', sauver);
   $('#em-copie').addEventListener('change', sauver);
+  $('#em-rib').addEventListener('change', () => { d.rib = $('#em-rib').checked; });
   $('#em-a').addEventListener('input', () => { d.modifieA = true; });
   $('#em-reset')?.addEventListener('click', () => { delete BROUILLONS[ctx.cle]; emailBox(ctx); });
   // changer de modèle : le texte en cours est gardé pour ce modèle, l'autre reprend là où on l'avait laissé (ou le texte proposé)
@@ -1234,6 +1240,7 @@ async function envoyerEmail(ctx, d) {
       motif: (ctx.modeles || []).find((x) => x.id === d.modele)?.motif ?? ctx.motif,
       client: ctx.client, group_uuid: ctx.group_uuid, factures: (ctx.modeles || []).find((x) => x.id === d.modele)?.factures ?? ctx.factures, montant: ctx.montant, date_virement: ctx.date_virement,
       destinataires: dest, copie_moi: d.copie, objet: d.objet.trim(), texte: d.texte, service: (d.service || '').trim() || RL.SERVICE_DEFAUT,
+      joindre_rib: !!d.rib,
     } });
     if (r.error) {
       const j = await r.error.context?.json?.().catch(() => null);

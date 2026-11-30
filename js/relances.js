@@ -53,7 +53,7 @@ export function ouvresEntre(a, b) { let n = 0; for (let d = ajouterJours(a, 1); 
 export const SERVICE_DEFAUT = 'Service comptabilité';
 export const SERVICES = ['Service comptabilité', 'Service recouvrement', 'Service facturation'];
 export const SIGNATURE = `${SERVICE_DEFAUT}\nThe Bureau`;
-export const VARIABLES = ['client', 'factures', 'total', 'date_limite', 'historique', 'trame', 'signature'];
+export const VARIABLES = ['client', 'factures', 'total', 'date_limite', 'historique', 'trame', 'signature', 'rib'];
 const eurTexte = (x) => {
   const [e, d] = Math.abs(x).toFixed(2).split('.');
   return (x < 0 ? '-' : '') + e.replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ',' + d + ' €';
@@ -67,8 +67,9 @@ const dateLongue = (d) => new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', we
  * @param dateEnvoi   date d'envoi (AAAA-MM-JJ) ; le délai du niveau 4 court sur 3 jours ouvrés
  * @param historique  [{ niveau, date }] relances déjà envoyées
  * @param trame       corps du modèle « ultime »
+ * @param rib         phrase annonçant le nouveau RIB joint (parametres.relances_rib.mention), '' s'il n'y a pas de RIB à joindre
  */
-export function variablesRelance(client, dateEnvoi, historique = [], trame = '') {
+export function variablesRelance(client, dateEnvoi, historique = [], trame = '', rib = '') {
   return {
     client: client.client,
     factures: client.factures.map((f) => `• ${f.ref} · ${f.site} · échéance ${dateTexte(f.echeance)} · reste dû ${eurTexte(f.reste)}`).join('\n'),
@@ -77,11 +78,13 @@ export function variablesRelance(client, dateEnvoi, historique = [], trame = '')
     historique: historique.length ? historique.map((h) => `• Niveau ${h.niveau} envoyé le ${dateTexte(h.date)}`).join('\n') : '• aucune relance enregistrée',
     trame,
     signature: SIGNATURE,
+    rib,
   };
 }
 /** Remplace les {variables} ; une variable inconnue est laissée telle quelle pour être repérée à la relecture. */
 export function rendreModele(texte, vars) {
-  return String(texte).replace(/\{([a-z_]+)\}/g, (m, k) => (k in vars ? vars[k] : m));
+  // une variable vide (ex. {rib} sans RIB à joindre) ne laisse pas de paragraphe blanc
+  return String(texte).replace(/\{([a-z_]+)\}/g, (m, k) => (k in vars ? vars[k] : m)).replace(/\n{3,}/g, '\n\n');
 }
 /** Code du modèle à utiliser pour un niveau donné. */
 export const modelePour = (niveau, particulier) => (niveau === 4 && particulier ? 'niveau4_particulier' : niveau === 5 ? 'alerte5' : `niveau${niveau}`);
