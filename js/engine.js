@@ -188,15 +188,58 @@ export const fr = (x) => {
 
 const byKey = (keyFn) => (a, b) => { const ka = keyFn(a), kb = keyFn(b); for (let i = 0; i < ka.length; i++) { if (ka[i] < kb[i]) return -1; if (ka[i] > kb[i]) return 1; } return 0; };
 
+// ============================================================================ apprentissage (demande de Charles, 30/11/2026)
+// Un virement associé à la main à un client (dans l'outil depuis « À vérifier », ou directement dans Archie) alors que son
+// libellé ne citait ni la facture ni un nom reconnaissable du client : le mois suivant, un virement au libellé semblable
+// (même « signature ») est associé au même client, avec le badge « Appris ».
+const MOTS_BANQUE = new Set(('VIR VIREMENT VIRT VRT SEPA RECU RECUS EMIS EMISE DE DU DES LA LE LES ORDRE PAR POUR REF REFERENCE '
+  + 'REFERENCES MOTIF NOTPROVIDED NOT PROVIDED INST INSTANTANE INSTANT PAIEMENT REGLEMENT VERSEMENT TRANSFER TRANSFERT PAYMENT '
+  + 'FACTURE FACTURES FACT FAC FA INVOICE INV LOYER LOYERS REDEVANCE ABONNEMENT EUR EURO EUROS DATE BENEF BENEFICIAIRE CLIENT '
+  + 'JANVIER FEVRIER MARS AVRIL MAI JUIN JUILLET AOUT SEPTEMBRE OCTOBRE NOVEMBRE DECEMBRE JAN FEV FEB MAR AVR APR JUN JUIL JUL '
+  + 'AOU AUG SEP SEPT OCT NOV DEC THE BUREAU SAS SARL SA SASU SCI EURL SELARL SELAS SNC LLC LLP LTD LIMITED GMBH BV NV INC').split(' '));
+/** Signature d'un libellé : ses mots sans chiffres, ni mots bancaires, ni mois, ni formes juridiques (ex. « JUMP SOLUTIONS FRANCE »). */
+export function signature(texte) {
+  return [...new Set(split(norm(texte)).filter((t) => t.length > 1 && !/\d/.test(t) && !MOTS_BANQUE.has(t)))];
+}
+/** Deux signatures désignent le même payeur : mêmes mots à 80 %, ou l'ancienne entièrement contenue dans la nouvelle. */
+function signaturesProches(a, b) {
+  if (!a.length || !b.length) return false;
+  const B = new Set(b), communs = a.filter((t) => B.has(t)).length;
+  if (communs / new Set([...a, ...b]).size >= 0.8) return true;
+  return communs === a.length && a.join('').length >= 8;
+}
+/**
+ * Associations apprises à partir de l'historique : [{ texte, refs: ['FA03-2026-000736'…], client?, date, par }].
+ * Seules comptent celles que le moteur n'aurait pas trouvées seul (ni numéro de la facture, ni nom du client dans le libellé).
+ */
+function apprendre(historique, byKeyMap) {
+  const out = [];
+  for (const h of historique || []) {
+    const sig = signature(h.texte || '');
+    if (!sig.length || sig.join('').length < 5) continue; // signature trop pauvre (« SCI », un prénom…) : rien à apprendre
+    const factures = (h.refs || []).flatMap((r) => refs(r)).map(([p, n, a]) => byKeyMap.get(p + '|' + n + '|' + a)).filter(Boolean);
+    const client = factures[0]?.client || h.client || '';
+    const c = factures[0]?.core || core(client);
+    if (!c) continue;
+    const tn = norm(h.texte || '');
+    if (nameScore(factures[0]?.vars || variants(client), tn) >= 88) continue; // le nom suffisait : rien d'appris
+    const cles = new Set(refs(h.texte || '').map((r) => r.slice(1).join('|')));
+    if (factures.some((i) => i.key && cles.has(i.key[1] + '|' + i.key[2]))) continue; // le numéro de facture suffisait
+    out.push({ sig, core: c, client, date: h.date || null, par: h.par || null });
+  }
+  return out;
+}
+
 // ============================================================================ analyse
 /**
  * @param bank       lignes du relevé (lireReleve)
  * @param inv        factures Archie (fonction archie-donnees)
  * @param pay        paiements Archie
  * @param decisions  { op_id: { refus, motif, annulation_demandee } }
+ * @param historique virements déjà associés à la main (voir apprendre) : sert à reconnaître le même payeur le mois suivant
  * @returns { lines, orphelins, invoices }
  */
-export function run(bank, inv, pay, decisions) {
+export function run(bank, inv, pay, decisions, historique = []) {
   for (const i of inv) {
     const m = (i.ref || '').match(/^(FAC|FA0\d)-(20\d{2})-(\d+)/);
     i.key = m ? [m[1], m[3].padStart(6, '0'), m[2]] : null; // préfixe, numéro, année
@@ -210,6 +253,8 @@ export function run(bank, inv, pay, decisions) {
   const cleNum = (num, annee) => annee + '|' + num;
   for (const i of inv) if (i.key) { const k = cleNum(i.key[1], i.key[2]); if (!byNum.has(k)) byNum.set(k, []); byNum.get(k).push(i); }
   const invByUuid = new Map(inv.map((i) => [i.uuid, i]));
+  const appris = apprendre(historique, byKeyMap);
+  const dateFr = (d) => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : '');
 
   const lines = bank.filter((l) => l.credit > 0).map((l) => ({ ...l }));
   for (const l of lines) { l.cat = categ(l); l.norm = norm(l.texte); l.refs = refs(l.texte); l.props = []; l.tab = null; }
@@ -378,6 +423,33 @@ export function run(bank, inv, pay, decisions) {
       const tot = r2(cinv.reduce((s, i) => s + i.reste_cur, 0));
       setVerif(l, 'different', r2(A - tot), `${cinv[0].client} : ${cinv.length} facture(s) ouverte(s) pour ${fr(tot)} (` + cinv.slice(0, 5).map((i) => `${i.ref} ${fr(i.reste_cur)}`).join(', ') + ')');
       continue;
+    }
+    // libellé déjà associé à la main à un client (un seul client possible, sinon on ne devine pas)
+    const sigL = signature(l.texte);
+    const vus = appris.filter((a) => signaturesProches(a.sig, sigL));
+    const coresAppris = [...new Set(vus.map((a) => a.core))];
+    if (coresAppris.length === 1) {
+      const a = vus.sort((x, y) => String(y.date || '').localeCompare(String(x.date || '')))[0];
+      const quand = a.date ? ` le ${dateFr(a.date)}` : '';
+      l.appris = { client: a.client, date: a.date, par: a.par };
+      const cinv = inv.filter((i) => i.core === a.core && i.reste_cur > TOL && i.state !== 'draft').sort(byKey((i) => [i.date]));
+      const exact = cinv.filter((i) => Math.abs(i.reste_cur - A) <= TOL);
+      const sub = exact.length ? null : subsetExact(cinv.map((i) => [i.reste_cur, i]), A);
+      if (exact.length === 1 || sub) {
+        for (const i of exact.length ? exact : sub) add(l, i, i.reste_cur);
+        l.tab = 'pret'; l.regle = `Libellé appris : associé à la main${quand} à ${a.client}`;
+        continue;
+      }
+      if (exact.length > 1) {
+        add(l, exact[0], A);
+        setVerif(l, 'confirmer', 0, `Libellé appris (${a.client}${quand}) : ${exact.length} factures ouvertes du même montant, la plus ancienne est proposée`);
+        continue;
+      }
+      if (cinv.length) {
+        const tot = r2(cinv.reduce((s, i) => s + i.reste_cur, 0));
+        setVerif(l, 'different', r2(A - tot), `Libellé appris (${a.client}${quand}) : ${cinv.length} facture(s) ouverte(s) pour ${fr(tot)} (` + cinv.slice(0, 5).map((i) => `${i.ref} ${fr(i.reste_cur)}`).join(', ') + ')');
+        continue;
+      }
     }
     const same = inv.filter((i) => i.reste_cur > TOL && i.state !== 'draft' && Math.abs(i.reste_cur - A) <= TOL && i.date <= l.date);
     if (same.length === 1) {

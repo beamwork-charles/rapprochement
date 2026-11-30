@@ -1,7 +1,7 @@
 // Écran « Pointage » : connexion, dépôt du relevé, analyse (moteur dans le navigateur), validation vers Archie.
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
 import { lireReleve } from './releve.js?v=20261127-10';
-import * as E from './engine.js?v=20261127-10';
+import * as E from './engine.js?v=20261130-1';
 import * as RL from './relances.js?v=20261130-2';
 import * as D from './relances-donnees.js?v=20261130-2';
 
@@ -578,7 +578,10 @@ async function analyser({ arrierePlan = false } = {}) {
     if (perime()) return;
     decisions = Object.fromEntries(decs.map((d) => [d.op_id, d]));
     const t0 = performance.now();
-    R = E.run(S.bank, inv, pay, decisions);
+    // virements déjà associés à la main (outil ou Archie) : le moteur reconnaît le même payeur le mois suivant
+    const historique = await chargerHistorique().catch((e) => { avert.push(`Historique des pointages non lu : aucun libellé appris cette fois (${e.message}).`); return []; });
+    if (perime()) return;
+    R = E.run(S.bank, inv, pay, decisions, historique);
     console.info(`Moteur : ${Math.round(performance.now() - t0)} ms, ${inv.length} factures, ${pay.length} paiements`);
   } catch (e) { return echec(e.message); }
 
@@ -632,6 +635,35 @@ async function analyser({ arrierePlan = false } = {}) {
   enregistrerAnalyse().catch((e) => { if (!perime()) { S.avertissements.push(`Analyse non enregistrée : ${e.message}`); render(); } });
   journal('analyse', { resultat: `${R.lines.length} encaissements analysés${arrierePlan ? ' (relecture en arrière-plan)' : ''}` });
 }
+
+/**
+ * Historique des virements associés à la main, pour l'apprentissage du moteur (demande de Charles, 30/11/2026) :
+ * pointages faits avec l'outil (facture choisie) et paiements saisis directement dans Archie (factures lues dans le détail),
+ * sur les 13 derniers mois. Le moteur ne garde que ceux qu'il n'aurait pas trouvés seul.
+ */
+async function chargerHistorique() {
+  const depuis = new Date(Date.now() - 400 * 86400000).toISOString().slice(0, 10);
+  const [pts, ops] = await Promise.all([
+    toutLire(() => sb.from('pointages').select('op_id,facture_ref,client,quand,par_email').eq('resultat', 'ok').gte('quand', depuis).order('id')),
+    toutLire(() => sb.from('operations').select('op_id,libelle,info,categorie,origine,detail,date_valeur').gte('date_valeur', depuis).order('op_id')),
+  ]);
+  const texte = new Map();
+  for (const o of ops) if (!texte.has(o.op_id)) texte.set(o.op_id, ((o.libelle || '') + ' ' + (o.info || '')).trim());
+  const out = new Map();
+  for (const p of pts) {
+    if (!p.facture_ref || !texte.has(p.op_id)) continue;
+    const h = out.get(p.op_id) || { texte: texte.get(p.op_id), refs: [], client: p.client || '', date: (p.quand || '').slice(0, 10), par: p.par_email || '' };
+    h.refs.push(p.facture_ref); out.set(p.op_id, h);
+  }
+  for (const o of ops) {
+    if (out.has(o.op_id) || o.categorie !== 'deja' || o.origine !== 'Saisi dans Archie' || !o.detail) continue;
+    out.set(o.op_id, { texte: texte.get(o.op_id), refs: [o.detail], client: '', date: o.date_valeur, par: 'Archie' });
+  }
+  return [...out.values()];
+}
+/** Badge « Appris » : virement reconnu grâce à une association faite à la main auparavant. */
+const badgeAppris = (l) => (/^Libellé appris/.test(l.regle || l.detail || '')
+  ? `<span class="badge b-appris" title="Reconnu d'après un virement au libellé semblable, associé à la main auparavant">Appris</span> ` : '');
 
 /** Mémorise le classement (rapport, Excel, réouverture) : opérations + paiements Archie sans virement, en une seule transaction. */
 async function enregistrerAnalyse() {
@@ -820,7 +852,7 @@ function pretView() {
   for (const l of L) {
     const cli = [...new Set((l.props || []).map((p) => p.client))].join(', ');
     h += `<tr class="${isOk(l) ? 'ok' : isErr(l) ? 'err' : ''}"><td class="date">${dfr(l.date)}</td>
-      <td><div class="strong">${esc(cli)}</div><div class="sub">${esc(l.regle)}</div></td>
+      <td><div class="strong">${esc(cli)}</div><div class="sub">${badgeAppris(l)}${esc(l.regle)}</div></td>
       <td class="prop">${propsCell(l)}</td>
       <td class="num strong">${eur(l.credit)}</td>
       <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div><div class="sub">${esc(l.banque)}</div>${isErr(l) ? `<div class="errmsg">${esc(act(l).message)}</div>` : ''}</td>
@@ -926,7 +958,7 @@ function verifView() {
       const k = PB[l.probleme] || 'inconnu';
       h += `<tr class="${isOk(l) ? 'ok' : isErr(l) ? 'err' : ''}"><td><span class="badge b-${k}">${esc(l.probleme)}</span></td>
         <td class="date">${dfr(l.date)}</td><td class="num strong">${eur(l.credit)}</td>
-        <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div><div class="expl">${esc(l.detail)}${esc(petitEcart(l))}</div><div class="sub">${esc(l.banque)}</div>${isErr(l) ? `<div class="errmsg">${esc(act(l).message)}</div>` : ''}${isOk(l) && act(l).avance ? `<div class="expl">Avance de ${eur(act(l).avance.montant)} enregistrée${act(l).avertissement ? ' — ' + esc(act(l).avertissement) : ''}</div>` : ''}${etatEmail(l.id)}</td>
+        <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div><div class="expl">${badgeAppris(l)}${esc(l.detail)}${esc(petitEcart(l))}</div><div class="sub">${esc(l.banque)}</div>${isErr(l) ? `<div class="errmsg">${esc(act(l).message)}</div>` : ''}${isOk(l) && act(l).avance ? `<div class="expl">Avance de ${eur(act(l).avance.montant)} enregistrée${act(l).avertissement ? ' — ' + esc(act(l).avertissement) : ''}</div>` : ''}${etatEmail(l.id)}</td>
         <td class="propcell">${proposition(l)}${noteEcart(l)}</td>
         <td class="num">${isOk(l) ? `<span class="done"><i></i>Pointé</span>` : isBusy(l) ? '<span class="spin"></span>' : `<div class="acts"><button class="btn sm danger" onclick="A.refuserBox(['${l.id}'],'cette ligne')" ${S.sending ? 'disabled' : ''}>Refuser</button><button class="btn sm primary" onclick="A.validerUne('${l.id}')" ${propsFor(l).length && !ecritureImpossible() ? '' : 'disabled'}>Valider</button></div>`}
           <div class="acts" style="margin-top:6px"><button class="btn sm" onclick="A.emailVirement('${l.id}')">✉ ${aEnvoye(l.id) ? 'Renvoyer un email' : 'Email au client'}</button></div></td></tr>`;
