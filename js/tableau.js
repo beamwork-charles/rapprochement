@@ -29,10 +29,15 @@ let sb = null, PRENOM = '', ONGLET = 'recouvrement';
 let REC = null; // { R, chargement, maj, erreur, erreurMaj, dernierEssai }
 let TRI = 'retard', Q = '';
 let OCC = null; // { inst: { calcule_le, par, donnees }, chargement, maj, progression, erreur, erreurMaj }
-let OCC_BAT = 'tous', OCC_STATUT = 'tous', OCC_Q = '';
-let CLI_BAT = 'tous', CLI_TRI = 'loyer', CLI_Q = '';
-let RV_STATUT = 'a_traiter', RV_CAT = 'bureaux', RV_BAT = 'tous', RV_Q = '';
-let PLANS = null, PLAN_BAT = 'TB1', PLAN_CHOIX = null, PLAN_STATUT = 'tous', PLAN_Q = ''; // plans d'étage, bâtiment affiché, bureau cliqué, filtres
+// Filtre bâtiment commun à tous les onglets (demande de Charles, 30/11/2026) : choisi dans un onglet, il vaut partout,
+// chiffres du haut compris, et reste choisi à la visite suivante.
+const BAT_VALIDES = ['tous', 'TB1', 'TB2', 'TB3', 'TB4'];
+let BAT = (() => { try { const v = localStorage.getItem('tb_bat'); return BAT_VALIDES.includes(v) ? v : 'tous'; } catch { return 'tous'; } })();
+const dansBat = (code) => BAT === 'tous' || code === BAT;
+let OCC_STATUT = 'tous', OCC_Q = '';
+let CLI_TRI = 'loyer', CLI_Q = '';
+let RV_STATUT = 'a_traiter', RV_CAT = 'bureaux', RV_Q = '';
+let PLANS = null, PLAN_BAT = BAT !== 'tous' ? BAT : 'TB1', PLAN_CHOIX = null, PLAN_STATUT = 'tous', PLAN_Q = ''; // plans d'étage, bâtiment affiché, bureau cliqué, filtres
 const CLI_OUVERTS = new Set(); // fiches clients dépliées
 const OCC_PERIME_H = 12; // l'instantané est recalculé à l'ouverture s'il a plus de 12 heures
 const OUVERTS = new Set();
@@ -189,13 +194,29 @@ function rendu() {
   window.scrollTo(0, defilement);
 }
 
+/** Code du bâtiment d'une facture ou d'un avoir, d'après son site (« 25 rue du 4 Septembre » → TB3). */
+const batDuSite = (site) => BATIMENTS.find((b) => b.nom.toLowerCase() === String(site || '').trim().toLowerCase())?.code || null;
+/** Clients du recouvrement limités au bâtiment choisi : seules leurs factures (et avoirs) de ce bâtiment comptent. */
+function clientsRec(R) {
+  if (BAT === 'tous') return R.clients;
+  return R.clients.map((c) => {
+    const factures = c.factures.filter((f) => batDuSite(f.site) === BAT);
+    if (!factures.length) return null;
+    const avoirs = (c.avoirs || []).filter((a) => batDuSite(a.site) === BAT);
+    return { ...c, factures, avoirs, sites: [BATIMENTS.find((b) => b.code === BAT).nom],
+      total: Math.round(factures.reduce((s, f) => s + Number(f.reste || 0), 0) * 100) / 100,
+      total_avoirs: Math.round(avoirs.reduce((s, a) => s + Number(a.reste || 0), 0) * 100) / 100,
+      retard_max: Math.max(...factures.map((f) => (f.echeance ? jours(R.aujourdhui, f.echeance) : 0))) };
+  }).filter(Boolean);
+}
+
 function vueRecouvrement() {
   if (!REC || (REC.chargement && !REC.R)) return attente();
   const R = REC.R;
   let h = tete('Recouvrement', 'Clients au niveau 5 de relance : la liste suivie par Oscar.', fraicheur(R?.calcule_le, REC.maj, REC.erreurMaj, 'b-actualiser'));
   if (REC.erreur && !R) return h + `<div class="empty">Chargement impossible : ${esc(REC.erreur)}</div>`;
   if (!R) return h + `<div class="empty">Lecture d'Archie en cours…</div>`;
-  const tous = R.clients;
+  const tous = clientsRec(R);
   h += kpis([
     { l: 'Clients au niveau 5', v: String(tous.length) },
     { l: 'Restant dû', v: eur0(tous.reduce((s, c) => s + c.total, 0)), c: 'neg' },
@@ -203,6 +224,7 @@ function vueRecouvrement() {
     { l: 'Avoirs disponibles', v: eur0(tous.reduce((s, c) => s + (c.total_avoirs || 0), 0)), s: `${tous.filter((c) => c.avoirs?.length).length} clients` },
   ]);
   h += `<div class="filtres"><input class="search" id="q" placeholder="Client, email, facture…" value="${esc(Q)}">
+    ${choix('BAT', BAT, OPT_BATS())}
     ${choix('TRI', TRI, [['retard', 'Trier par retard'], ['montant', 'Trier par montant'], ['relances', 'Trier par relances']])}
     <span class="compte-res" id="rec-compte"></span></div>
     <div class="tablewrap"><table class="rec"><thead><tr><th>Retard</th><th>Client</th><th class="num">Relances</th><th>Contact</th><th class="num">Montant dû</th></tr></thead><tbody id="corps"></tbody></table></div>
@@ -213,7 +235,7 @@ function vueRecouvrement() {
 
 function lignes() {
   const R = REC?.R; if (!R || !$('#corps')) return;
-  const tous = R.clients;
+  const tous = clientsRec(R);
   const q = Q.trim().toLowerCase();
   const L = tous.filter((c) => !q || [c.client, c.manager, c.manager_email, ...(c.contacts || []), ...c.factures.map((f) => f.ref)].join(' ').toLowerCase().includes(q));
   const cle = { retard: (c) => c.retard_max, montant: (c) => c.total, relances: (c) => c.relances.length };
@@ -249,9 +271,10 @@ function ligne(c, R) {
 /** Filtres en liste déroulante : variable d'état modifiée, puis liste rafraîchie (sans redessiner la page). */
 const FILTRES = {
   TRI: [(v) => (TRI = v), () => lignes()],
-  OCC_BAT: [(v) => (OCC_BAT = v), () => lignesBureaux()], OCC_STATUT: [(v) => (OCC_STATUT = v), () => lignesBureaux()],
-  CLI_BAT: [(v) => (CLI_BAT = v), () => lignesClients()], CLI_TRI: [(v) => (CLI_TRI = v), () => lignesClients()],
-  RV_STATUT: [(v) => (RV_STATUT = v), () => lignesRevaloTable()], RV_CAT: [(v) => (RV_CAT = v), () => lignesRevaloTable()], RV_BAT: [(v) => (RV_BAT = v), () => lignesRevaloTable()],
+  BAT: [(v) => { BAT = v; if (v !== 'tous') PLAN_BAT = v; try { localStorage.setItem('tb_bat', v); } catch { /* stockage indisponible */ } }, () => rendu()],
+  OCC_STATUT: [(v) => (OCC_STATUT = v), () => lignesBureaux()],
+  CLI_TRI: [(v) => (CLI_TRI = v), () => lignesClients()],
+  RV_STATUT: [(v) => (RV_STATUT = v), () => lignesRevaloTable()], RV_CAT: [(v) => (RV_CAT = v), () => lignesRevaloTable()],
   PLAN_STATUT: [(v) => (PLAN_STATUT = v), () => surlignerPlan()],
 };
 document.addEventListener('change', (e) => {
@@ -262,7 +285,7 @@ document.addEventListener('change', (e) => {
 document.addEventListener('click', (e) => {
   const t = e.target.closest('#b-actualiser, #b-occ-actualiser, [data-fiche], [data-pbat], [data-pz], #b-fermer-detail');
   if (!t) return;
-  if (t.dataset.pbat) { PLAN_BAT = t.dataset.pbat; PLAN_CHOIX = null; rendu(); return; }
+  if (t.dataset.pbat) { PLAN_BAT = t.dataset.pbat; PLAN_CHOIX = null; if (BAT !== 'tous') { BAT = PLAN_BAT; try { localStorage.setItem('tb_bat', BAT); } catch { /* stockage indisponible */ } } rendu(); return; }
   if (t.dataset.pz) { PLAN_CHOIX = PLAN_CHOIX === t.dataset.pz ? null : t.dataset.pz; afficherChoixPlan(); return; }
   if (t.id === 'b-fermer-detail') { PLAN_CHOIX = null; afficherChoixPlan(); return; }
   if (t.dataset.fiche) { const k = t.dataset.fiche; if (CLI_OUVERTS.has(k)) CLI_OUVERTS.delete(k); else CLI_OUVERTS.add(k); lignesClients(); }
@@ -362,9 +385,9 @@ function vueOccupation() {
   let h = tete('Occupation', 'Bureaux des quatre bâtiments, d\'après les contrats Archie.', fraicheur(I?.calcule_le, OCC.maj, OCC.erreurMaj, 'b-occ-actualiser', OCC.progression));
   if (OCC.erreur && !R) return h + `<div class="empty">Chargement impossible : ${esc(OCC.erreur)}</div>`;
   if (!R) return h + `<div class="empty">Lecture d'Archie en cours (environ 20 secondes)…</div>`;
-  const T = R.total;
+  const T = BAT === 'tous' ? R.total : R.batiments.find((b) => b.code === BAT) || R.total;
   const loyersTotal = (x) => CATEGORIES.reduce((s, [k]) => s + (x.loyers[k] || 0), 0);
-  const L = [...R.batiments, T];
+  const L = BAT === 'tous' ? [...R.batiments, R.total] : [T];
   h += kpis([
     { l: 'Surface occupée', v: pct(T.surface_occupee, T.surface), s: `${m2(T.surface_occupee)} sur ${m2(T.surface)}` },
     { l: 'Bureaux libres', v: `${T.libres}`, s: `sur ${T.bureaux} bureaux` },
@@ -372,7 +395,7 @@ function vueOccupation() {
     { l: 'Libres au prix catalogue', v: eur0(T.stock_vide), s: 'par mois' },
   ]);
 
-  h += `<div class="section"><h2>Par bâtiment</h2><div class="tablewrap"><table class="synth"><thead><tr><th>Bâtiment</th><th class="num">Occupation</th><th class="num">Bureaux occupés</th><th class="num">Postes occupés</th><th class="num">Loyers HT du mois</th><th class="num">Libres au catalogue</th><th class="num">Écart au catalogue</th></tr></thead><tbody>${L.map((b) => `<tr class="${b.code === 'Total' ? 'total' : ''}">
+  h += `<div class="section"><h2>${BAT === 'tous' ? 'Par bâtiment' : 'Bâtiment ' + esc(BAT)}</h2><div class="tablewrap"><table class="synth"><thead><tr><th>Bâtiment</th><th class="num">Occupation</th><th class="num">Bureaux occupés</th><th class="num">Postes occupés</th><th class="num">Loyers HT du mois</th><th class="num">Libres au catalogue</th><th class="num">Écart au catalogue</th></tr></thead><tbody>${L.map((b) => `<tr class="${b.code === 'Total' ? 'total' : ''}">
       <td><b>${esc(b.code)}</b> <span class="sub">${esc(b.nom)}</span></td>
       <td class="num">${pct(b.surface_occupee, b.surface)} <span class="sub">${m2(b.surface)}</span></td>
       <td class="num">${b.occupes} / ${b.bureaux}</td>
@@ -382,7 +405,7 @@ function vueOccupation() {
       <td class="num">${b.grille_bureaux_occupes ? (b.remise_bureaux > 0 ? '+' : '') + pct(b.remise_bureaux, b.grille_bureaux_occupes) : '—'}</td></tr>`).join('')}</tbody></table></div></div>`;
 
   // mouvements à venir : départs et arrivées dans une seule liste chronologique
-  const mvts = [...R.a_venir.departs.map((u) => ({ ...u, sens: 'depart' })), ...R.a_venir.arrivees.map((u) => ({ ...u, sens: u.statut !== 'arrive' && u.prochain?.client === u.client ? 'renouvellement' : 'arrivee' }))].sort((a, b) => a.date.localeCompare(b.date));
+  const mvts = [...R.a_venir.departs.map((u) => ({ ...u, sens: 'depart' })), ...R.a_venir.arrivees.map((u) => ({ ...u, sens: u.statut !== 'arrive' && u.prochain?.client === u.client ? 'renouvellement' : 'arrivee' }))].filter((u) => dansBat(codeBat(u.space))).sort((a, b) => a.date.localeCompare(b.date));
   const SENS = { depart: ['se_libere', 'Départ'], arrivee: ['arrive', 'Arrivée'], renouvellement: ['occupe', 'Renouvellement'] };
   h += `<div class="section"><h2>Mouvements dans les ${HORIZON_JOURS} jours <span class="sub">${['depart', 'arrivee', 'renouvellement'].map((k) => { const n = mvts.filter((m) => m.sens === k).length; return n ? `${n} ${SENS[k][1].toLowerCase()}${n > 1 ? 's' : ''}` : ''; }).filter(Boolean).join(' · ')}</span></h2>
     ${mvts.length ? `<div class="tablewrap"><table class="synth"><tbody>${mvts.map((u) => `<tr><td>${dfr(u.date)}</td>
@@ -392,7 +415,7 @@ function vueOccupation() {
 
   h += `<div class="section"><h2>Bureaux</h2><div class="filtres">
     <input class="search" id="oq" placeholder="Bureau, client…" value="${esc(OCC_Q)}">
-    ${choix('OCC_BAT', OCC_BAT, OPT_BATS())}
+    ${choix('BAT', BAT, OPT_BATS())}
     ${choix('OCC_STATUT', OCC_STATUT, [['tous', 'Tous les statuts'], ['libre', 'Libres'], ['se_libere', 'Sur le départ'], ['arrive', 'Signés'], ['occupe', 'Occupés']])}
     <span class="compte-res" id="occ-compte"></span></div>
     <div class="tablewrap"><table><thead><tr><th>Bureau</th><th>Étage</th><th class="num">Surface</th><th class="num">Postes</th><th>Statut</th><th>Client</th><th class="num">Loyer HT</th><th class="num">Catalogue</th></tr></thead><tbody id="obureaux"></tbody></table></div></div>`;
@@ -412,7 +435,7 @@ function vueOccupation() {
 function lignesBureaux() {
   const R = OCC?.inst?.donnees; if (!R || !$('#obureaux')) return;
   const q = OCC_Q.trim().toLowerCase();
-  const L = R.unites.filter((u) => (OCC_BAT === 'tous' || codeBat(u.space) === OCC_BAT) && (OCC_STATUT === 'tous' || u.statut === OCC_STATUT)
+  const L = R.unites.filter((u) => dansBat(codeBat(u.space)) && (OCC_STATUT === 'tous' || u.statut === OCC_STATUT)
     && (!q || [u.nom, u.client, u.etage].join(' ').toLowerCase().includes(q)))
     .sort((a, b) => codeBat(a.space).localeCompare(codeBat(b.space)) || a.nom.localeCompare(b.nom, 'fr', { numeric: true }));
   $('#occ-compte').textContent = L.length === R.unites.length ? `${L.length} bureaux` : `${L.length} sur ${R.unites.length}`;
@@ -442,14 +465,16 @@ function vueClients() {
   let h = tete('Clients', 'Contrats en cours ou à venir, regroupés par client. Cliquez un nom pour voir ses contrats et contacts.', fraicheur(I?.calcule_le, OCC.maj, OCC.erreurMaj, 'b-occ-actualiser', OCC.progression));
   if (!K) return h + `<div class="empty">Lecture d'Archie en cours (environ 20 secondes)…</div>`;
   const imp = impayes();
+  const KB = K.filter((c) => BAT === 'tous' || c.batiments.includes(BAT));
+  const loyerBat = (c) => (BAT === 'tous' ? c.loyer : (c.abonnements || []).filter((a) => a.batiment === BAT && !a.a_venir).reduce((s, a) => s + (a.loyer || 0), 0));
   h += kpis([
-    { l: 'Clients', v: String(K.length), s: 'contrat en cours ou à venir' },
-    { l: 'Loyers HT du mois', v: eur0(K.reduce((s, c) => s + c.loyer, 0)) },
-    { l: 'Hausses programmées', v: String(K.filter((c) => c.prochaine_hausse).length), s: 'dans Archie' },
-    { l: 'Au niveau 5 de relance', v: REC?.R ? String(K.filter((c) => imp.has(normNom(c.nom))).length) : '…', c: 'neg' },
+    { l: 'Clients', v: String(KB.length), s: BAT === 'tous' ? 'contrat en cours ou à venir' : `contrat en cours ou à venir à ${BAT}` },
+    { l: 'Loyers HT du mois', v: eur0(KB.reduce((s, c) => s + loyerBat(c), 0)), s: BAT === 'tous' ? '' : `à ${BAT}` },
+    { l: 'Hausses programmées', v: String(KB.filter((c) => c.prochaine_hausse).length), s: 'dans Archie' },
+    { l: 'Au niveau 5 de relance', v: REC?.R ? String(KB.filter((c) => imp.has(normNom(c.nom))).length) : '…', c: 'neg' },
   ]);
   h += `<div class="filtres"><input class="search" id="cq" placeholder="Client, bureau, email…" value="${esc(CLI_Q)}">
-    ${choix('CLI_BAT', CLI_BAT, OPT_BATS())}
+    ${choix('BAT', BAT, OPT_BATS())}
     ${choix('CLI_TRI', CLI_TRI, [['loyer', 'Trier par loyer'], ['nom', 'Trier par nom'], ['depuis', 'Trier par ancienneté'], ['hausse', 'Trier par prochaine hausse']])}
     <span class="compte-res" id="cli-compte"></span></div>
     <div class="tablewrap"><table><thead><tr><th>Client</th><th>Bâtiments</th><th>Bureaux et services</th><th class="num">Loyer HT / mois</th><th>Client depuis</th><th>Prochaine hausse</th><th class="num">Impayé niv. 5</th></tr></thead><tbody id="cclients"></tbody></table></div>
@@ -467,7 +492,7 @@ function lignesClients() {
     depuis: (a, b) => (a.depuis || '9999').localeCompare(b.depuis || '9999'),
     hausse: (a, b) => (a.prochaine_hausse?.date || '9999').localeCompare(b.prochaine_hausse?.date || '9999') || b.loyer - a.loyer,
   }[CLI_TRI];
-  const L = K.filter((c) => (CLI_BAT === 'tous' || c.batiments.includes(CLI_BAT))
+  const L = K.filter((c) => (BAT === 'tous' || c.batiments.includes(BAT))
     && (!q || [c.nom, c.responsable, ...c.emails, ...c.bureaux, ...c.abonnements.map((a) => a.nom)].join(' ').toLowerCase().includes(q))).sort(tri);
   $('#cli-compte').textContent = L.length === K.length ? `${K.length} clients` : `${L.length} sur ${K.length}`;
   $('#cclients').innerHTML = L.length ? L.map((c) => ligneClient(c, imp.get(normNom(c.nom)))).join('')
@@ -528,7 +553,8 @@ function vueRevalo() {
   const I = OCC.inst, RV = lignesRevalo();
   let h = tete('Revalorisation 3 %', 'Hausse de 3 % à chaque anniversaire du contrat (date d\'entrée en vigueur). Lecture seule pour l\'instant.', fraicheur(I?.calcule_le, OCC.maj, OCC.erreurMaj, 'b-occ-actualiser', OCC.progression));
   if (!RV) return h + `<div class="empty">Lecture d'Archie en cours (environ 20 secondes)…</div>`;
-  const bureaux = RV.filter((r) => r.cat === 'bureaux');
+  const RVB = RV.filter((r) => dansBat(r.batiment)); // bâtiment choisi (chiffres du haut, calendrier)
+  const bureaux = RVB.filter((r) => r.cat === 'bureaux');
   const n = (s, l = bureaux) => l.filter((r) => r.statut === s);
   const somme = (l) => l.reduce((s, r) => s + r.gain, 0);
   h += kpis([
@@ -541,18 +567,18 @@ function vueRevalo() {
   h += `<div class="filtres"><input class="search" id="rq" placeholder="Client, bureau…" value="${esc(RV_Q)}">
     ${choix('RV_STATUT', RV_STATUT, [['a_traiter', 'À traiter'], ['en_retard', 'En retard'], ['a_programmer', 'À programmer'], ['a_prevenir', 'À prévenir'], ['programmee', 'Programmées'], ['a_jour', 'À jour'], ['bloquee', 'Bloquées'], ['se_termine', 'Se terminent avant'], ['tous', 'Tous les statuts']])}
     ${choix('RV_CAT', RV_CAT, [['bureaux', 'Bureaux'], ['coresidents', 'Co-résidents'], ['itinerants', 'Itinérants'], ['parking', 'Parking'], ['domiciliation', 'Domiciliation'], ['tous', 'Toutes catégories']])}
-    ${choix('RV_BAT', RV_BAT, OPT_BATS())}
+    ${choix('BAT', BAT, OPT_BATS())}
     <span class="compte-res" id="rv-compte"></span></div>
     <div class="tablewrap"><table><thead><tr><th>Statut</th><th>Client</th><th>Bât.</th><th>Bureau</th><th>Dernière hausse</th><th class="num">Ancien prix HT</th><th>Préavis</th><th>Départ</th><th class="num">Nouveau prix HT</th></tr></thead><tbody id="rcontrats"></tbody></table></div>`;
 
   // calendrier des 12 prochains mois (tous contrats), replié
   const auj = I.donnees.aujourdhui || aujourdhuiParis();
   const mois = Array.from({ length: 12 }, (_, i) => ajouterMois(auj.slice(0, 7) + '-01', i).slice(0, 7));
-  const P = Object.fromEntries(mois.map((m) => [m, RV.filter((r) => r.statut === 'programmee' && r.anniversaire?.slice(0, 7) === m)]));
+  const P = Object.fromEntries(mois.map((m) => [m, RVB.filter((r) => r.statut === 'programmee' && r.anniversaire?.slice(0, 7) === m)]));
   const A = Object.fromEntries(mois.map((m) => [m, []]));
-  for (const r of RV) if ((r.statut === 'a_prevenir' || r.statut === 'a_jour') && A[r.anniversaire?.slice(0, 7)]) A[r.anniversaire.slice(0, 7)].push(r);
+  for (const r of RVB) if ((r.statut === 'a_prevenir' || r.statut === 'a_jour') && A[r.anniversaire?.slice(0, 7)]) A[r.anniversaire.slice(0, 7)].push(r);
   const libMois = (m) => `${MOIS[Number(m.slice(5)) - 1]} ${m.slice(2, 4)}`;
-  h += `<details class="pli" style="margin-top:26px"><summary>Calendrier des 12 prochains mois <span class="sub">tous contrats</span></summary><div class="tablewrap"><table class="synth"><thead><tr><th></th>${mois.map((m) => `<th class="num">${libMois(m)}</th>`).join('')}</tr></thead><tbody>
+  h += `<details class="pli" style="margin-top:26px"><summary>Calendrier des 12 prochains mois <span class="sub">tous contrats${BAT === 'tous' ? '' : ', ' + esc(BAT)}</span></summary><div class="tablewrap"><table class="synth"><thead><tr><th></th>${mois.map((m) => `<th class="num">${libMois(m)}</th>`).join('')}</tr></thead><tbody>
     <tr><td>Hausses programmées</td>${mois.map((m) => `<td class="num">${P[m].length || '–'}</td>`).join('')}</tr>
     <tr><td class="sub">gain mensuel</td>${mois.map((m) => `<td class="num pos">${P[m].length ? '+' + eur0(somme(P[m])) : ''}</td>`).join('')}</tr>
     <tr><td>Anniversaires sans hausse programmée</td>${mois.map((m) => `<td class="num">${A[m].length || '–'}</td>`).join('')}</tr>
@@ -567,7 +593,7 @@ function lignesRevaloTable() {
   const q = RV_Q.trim().toLowerCase();
   const ordre = { en_retard: 0, a_programmer: 1, a_prevenir: 2, programmee: 3, a_jour: 4, bloquee: 5, se_termine: 6 };
   const L = RV.filter((r) => (RV_STATUT === 'tous' || r.statut === RV_STATUT || (RV_STATUT === 'a_traiter' && A_TRAITER.has(r.statut)))
-    && (RV_CAT === 'tous' || r.cat === RV_CAT) && (RV_BAT === 'tous' || r.batiment === RV_BAT)
+    && (RV_CAT === 'tous' || r.cat === RV_CAT) && dansBat(r.batiment)
     && (!q || [r.client, r.contrat, ...(r.bureaux || [])].join(' ').toLowerCase().includes(q)))
     .sort((a, b) => ordre[a.statut] - ordre[b.statut] || (a.anniversaire || '9999').localeCompare(b.anniversaire || '9999'));
   const gain = L.reduce((s, r) => s + r.gain, 0);
