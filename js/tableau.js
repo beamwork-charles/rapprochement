@@ -615,7 +615,7 @@ function lignesRevaloTable() {
       <td style="white-space:nowrap">${preavis}</td>
       <td style="white-space:nowrap">${r.fin ? dfr(r.fin) : '<span class="faible">–</span>'}</td>
       <td class="num">${eur(r.prix ?? r.loyer)}</td>
-      <td class="num">${r.remise ? `${String(r.remise).replace('.', ',')} %${r.fin_remise ? `<div class="sub">jusqu'au ${dfr(r.fin_remise)}</div>` : ''}` : '<span class="faible">–</span>'}</td>
+      <td class="num">${r.remise ? `${String(r.remise).replace('.', ',')} %` : (r.prix ?? r.loyer) - r.loyer > 0.005 ? `−${eur(Math.round(((r.prix ?? r.loyer) - r.loyer) * 100) / 100)}` : '<span class="faible">–</span>'}${(r.remise || (r.prix ?? r.loyer) - r.loyer > 0.005) && r.fin_remise ? `<div class="sub">jusqu'au ${dfr(r.fin_remise)}</div>` : ''}</td>
       <td class="num">${eur(r.loyer)}</td>
       <td class="num">${r.nouveau_prix ? `<b class="nouveau-prix">${eur(r.nouveau_prix)}</b>` : '<span class="faible">–</span>'}</td>
       <td class="num" style="white-space:nowrap">${r.hausse ? `<b class="pos">+${eur(r.hausse)}</b>` : '<span class="faible">–</span>'}</td></tr>`;
