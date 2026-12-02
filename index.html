@@ -68,6 +68,14 @@ code.url{display:block;word-break:break-all;background:var(--soft);border:1px so
 .search{border:1px solid var(--line);border-radius:8px;padding:7px 11px;width:280px;max-width:100%}
 .chip{border:1px solid var(--line);background:#fff;border-radius:999px;padding:4px 11px;font-size:12.5px;color:var(--ink2)}
 .chip.on{background:var(--ink);border-color:var(--ink);color:#fff}
+.inter{position:relative;display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--ink2);cursor:pointer;margin:8px 0 0}
+.inter input{position:absolute;opacity:0;width:0;height:0}
+.inter span{position:relative;width:34px;height:20px;border-radius:999px;background:#D1D5DB;transition:background .15s;flex:none}
+.inter span::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:transform .15s}
+.inter input:checked+span{background:var(--green)}
+.inter input:checked+span::after{transform:translateX(14px)}
+.inter.off{cursor:default;opacity:.65}
+.inter input:focus-visible+span{outline:2px solid var(--blue);outline-offset:2px}
 .toggle{font-size:13px;color:var(--ink2);display:flex;align-items:center;gap:6px;margin-left:auto}
 table{width:100%;border-collapse:separate;border-spacing:0}
 th{position:sticky;top:64px;background:#fff;z-index:5;text-align:left;font-size:11.5px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--mute);padding:10px 10px;border-bottom:1px solid var(--line)}
@@ -129,6 +137,10 @@ td.propcell{max-width:360px;min-width:260px}
 .modal-bg.show{display:flex}
 .modal{background:#fff;border-radius:14px;width:520px;max-width:92vw;max-height:94vh;overflow:auto;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,.2)}
 .modal.large{width:780px}
+.modal.masse{width:940px}
+.masse-liste{max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:10px;margin:8px 0 12px}
+.masse-liste th{top:0}
+.masse-liste td{vertical-align:top}
 .modal .row{align-items:center}
 .emailform label{display:block;font-size:12.5px;font-weight:600;color:var(--ink2);margin:12px 0 4px}
 .emailform label .sub{font-weight:400}
@@ -201,6 +213,6 @@ pre.mailtexte{white-space:pre-wrap;font:13.5px/1.5 "Segoe UI",system-ui,Arial,sa
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" integrity="sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw" crossorigin="anonymous"></script>
-<script type="module" src="js/app.js?v=20261202-1"></script>
+<script type="module" src="js/app.js?v=20261202-2"></script>
 </body>
 </html>

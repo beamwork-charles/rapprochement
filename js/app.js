@@ -313,6 +313,167 @@ async function envoyerRelance(c, d, test) {
   err(`${test ? 'Test non envoyé' : 'Relance non envoyée'} : ${msg || 'réponse illisible'}`);
 }
 
+// ---- relance groupée (demande de Charles du 02/12/2026) : plusieurs clients cochés, relancés en une fois. Chaque client
+// reçoit le texte du modèle choisi, sans retouche ; les envois partent un par un par la fonction « relance », avec les mêmes
+// contrôles qu'un envoi seul (verrou d'ouverture, factures relues dans Archie, un envoi par client et par jour, 100 emails par 24 h).
+const MAX_EMAILS_24H = 100; // garde-fou de la fonction d'envoi (offre Resend : 100 emails par jour, tous emails confondus)
+const selRel = () => (S.selRel ||= new Set());
+const relancables = () => (S.relances?.clients || []).filter((c) => c.group_uuid && !c.exclu && !c.parti);
+/** Clients cochés par « tout cocher » : à relancer aujourd'hui, avec un contact, et dont l'impayé n'est pas couvert par un avoir. */
+const aCocher = () => relancables().filter((c) => c.contacts?.length && c.couverture !== 'totale' && relanceProposee(c, S.relances.aujourdhui).aRelancer);
+function barreSel() {
+  const n = selRel().size;
+  return `<span class="sub">${n ? `<b style="color:var(--ink)">${n} client${n > 1 ? 's' : ''} coché${n > 1 ? 's' : ''}</b>` : 'Cochez des clients pour les relancer en une fois'}</span>
+    <button class="btn sm primary" onclick="A.relanceMasse()" ${n ? '' : 'disabled'}>Relancer la sélection</button>
+    ${n ? '<button class="link" onclick="A.selAucun()">Tout décocher</button>' : ''}`;
+}
+function majSel() {
+  const b = $('#rel-sel'); if (b) b.innerHTML = barreSel();
+  const t = $('#rel-tout'); if (t) { const L = aCocher(); t.checked = L.length > 0 && L.every((c) => selRel().has(c.group_uuid)); }
+}
+const caseRel = (c) => (c.group_uuid && !c.exclu && !c.parti
+  ? `<input type="checkbox" class="cb" ${selRel().has(c.group_uuid) ? 'checked' : ''} onchange="A.selRel('${c.group_uuid}',this.checked)" title="Cocher pour la relance groupée">` : '');
+
+async function relanceMasse() {
+  const R = S.relances; if (!R || EMAIL_EN_COURS || S.masse?.enCours) return;
+  const C = relancables().filter((c) => selRel().has(c.group_uuid));
+  if (!C.length) return;
+  const m = $('#modal'); m.className = 'modal large masse'; m.dataset.cle = 'relance-masse';
+  m.innerHTML = `<h3>Relance groupée</h3><p class="sub">Préparation…</p>`;
+  $('#mbg').classList.add('show');
+  let hist = [];
+  try {
+    if (!S.modeles) await chargerModeles();
+    const { data, error } = await sb.from('relances').select('group_uuid,niveau,quand').in('group_uuid', C.map((c) => c.group_uuid)).eq('statut', 'envoye').order('quand').limit(5000);
+    if (error) throw new Error(error.message);
+    hist = data || [];
+  } catch (e) {
+    m.innerHTML = `<h3>Relance groupée</h3><div class="errmsg">${esc(e.message)}</div><div class="row"><button class="btn" onclick="A.fermer()">Fermer</button></div>`;
+    return;
+  }
+  const auj = R.aujourdhui;
+  const L = C.map((c) => {
+    const p = relanceProposee(c, auj);
+    const H = hist.filter((h) => h.group_uuid === c.group_uuid);
+    const motif = !c.contacts?.length ? 'aucun contact de facturation dans Archie'
+      : H.some((h) => jourParis(h.quand) === auj) ? 'déjà relancé aujourd\'hui'
+        : c.couverture === 'totale' ? 'un avoir couvre tout l\'impayé : à imputer dans Archie' : null;
+    const attention = c.couverture === 'partielle' ? 'un avoir couvre une partie de l\'impayé' : !p.aRelancer ? `normalement pas avant le ${dfr(p.des)}` : null;
+    return { c, code: p.code, propose: p.code, H: H.map((h) => ({ niveau: h.niveau, date: jourParis(h.quand) })), motif, attention, coche: !motif, etat: null, msg: '' };
+  });
+  S.masse = { L, opt: { factures: true, rib: Boolean(S.rib), copie: false, repondre: USER.email, service: RL.SERVICE_DEFAUT }, enCours: false, fini: false, confirmer: false };
+  dessinMasse();
+}
+
+function dessinMasse() {
+  const M = S.masse, m = $('#modal');
+  if (!M || m.dataset.cle !== 'relance-masse' || !$('#mbg').classList.contains('show')) return;
+  const o = M.opt, ferme = !S.relancesManuelles;
+  const choisis = M.L.filter((x) => x.coche && !x.motif && x.etat !== 'ok');
+  const brouillons = [...new Set(choisis.map((x) => x.code))].filter((k) => (S.modeles.find((mo) => mo.code === k) || {}).statut !== 'valide');
+  const faits = M.L.filter((x) => x.etat === 'ok').length, rates = M.L.filter((x) => x.etat === 'erreur').length;
+  const etat = (x) => x.etat === 'ok' ? '<span class="badge b-ok">Envoyée</span>'
+    : x.etat === 'envoi' ? '<span class="spin"></span> <span class="sub">envoi…</span>'
+      : x.etat === 'erreur' ? `<span class="badge b-partiel">Non envoyée</span><div class="sub" style="color:var(--red)">${esc(x.msg)}</div>`
+        : x.motif ? `<span class="sub">Écarté : ${esc(x.motif)}</span>` : x.attention ? `<span class="sub" style="color:#92400E">${esc(x.attention)}</span>` : '';
+  const codes = (c) => ['niveau1', 'niveau2', 'niveau3', c.particulier ? 'niveau4_particulier' : 'niveau4', 'ultime'];
+  const bloque = M.enCours || M.fini;
+  m.innerHTML = `<h3>Relance groupée · ${M.L.length} client${M.L.length > 1 ? 's' : ''}</h3>
+    ${ferme ? `<div class="warn">L'envoi des relances aux clients n'est pas encore ouvert : seul « M'envoyer un test » est possible pour l'instant.</div>` : ''}
+    ${brouillons.length ? `<div class="warn">Texte encore en brouillon : ${brouillons.map((k) => esc(libModele(k))).join(', ')}. Relisez-le dans « Textes des relances » avant d'envoyer.</div>` : ''}
+    ${choisis.length > MAX_EMAILS_24H ? `<div class="warn">${choisis.length} relances cochées : au plus ${MAX_EMAILS_24H} emails partent sur 24 heures (tous emails confondus). Les suivantes seront refusées : relancez-les demain.</div>` : ''}
+    <p class="sub">Chaque client reçoit le texte du modèle indiqué, sans retouche, avec ses factures. Juste avant chaque envoi, les factures sont relues dans Archie : une facture payée ou modifiée bloque l'envoi pour ce client. Pour adapter le texte d'un client, relancez-le seul.</p>
+    <div class="masse-liste"><table><thead><tr><th style="width:28px"></th><th>Client</th><th>Modèle</th><th class="num">Reste dû</th><th style="width:210px">État</th></tr></thead><tbody>
+    ${M.L.map((x, i) => `<tr class="${x.motif ? 'err' : ''}"><td>${x.motif || x.etat === 'ok' ? '' : `<input type="checkbox" class="cb" ${x.coche ? 'checked' : ''} ${bloque ? 'disabled' : ''} onchange="A.masseCoche(${i},this.checked)">`}</td>
+      <td><div class="strong">${esc(x.c.client)}</div><div class="sub">${x.c.factures.length} facture(s) · retard ${x.c.retard_max} j</div>${x.c.contacts?.length ? `<div class="sub" style="overflow-wrap:anywhere">✉ ${esc(x.c.contacts.join(', '))}</div>` : ''}</td>
+      <td>${x.motif ? '' : `<select class="search" style="width:auto;max-width:300px;padding:4px 8px;font-size:12.5px" ${bloque || x.etat === 'ok' ? 'disabled' : ''} onchange="A.masseModele(${i},this.value)">${codes(x.c).map((k) => `<option value="${k}" ${k === x.code ? 'selected' : ''}>${esc(libModele(k))}${k === x.propose ? ' (proposé)' : ''}</option>`).join('')}</select>`}</td>
+      <td class="num strong">${eur(x.c.total)}</td><td>${etat(x)}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="emailform">
+      <label for="rm-rep">Réponses à</label><input class="t" id="rm-rep" value="${esc(o.repondre)}" autocomplete="off" ${bloque ? 'disabled' : ''} oninput="A.masseOpt('repondre',this.value)">
+      <label for="rm-service">Signature</label><input class="t" id="rm-service" list="rm-services" value="${esc(o.service)}" maxlength="60" ${bloque ? 'disabled' : ''} oninput="A.masseOpt('service',this.value)">
+      <datalist id="rm-services">${RL.SERVICES.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
+      <label class="check"><input type="checkbox" ${o.factures ? 'checked' : ''} ${bloque ? 'disabled' : ''} onchange="A.masseOpt('factures',this.checked)"> Joindre les factures de chaque client (PDF Archie)</label>
+      ${S.rib ? `<label class="check"><input type="checkbox" ${o.rib ? 'checked' : ''} ${bloque ? 'disabled' : ''} onchange="A.masseOpt('rib',this.checked)"> Joindre le RIB Themis Banque (PDF)</label>` : '<p class="sub">Aucun RIB actif à joindre.</p>'}
+      <label class="check"><input type="checkbox" ${o.copie ? 'checked' : ''} ${bloque ? 'disabled' : ''} onchange="A.masseOpt('copie',this.checked)"> M'envoyer une copie de chaque relance (${esc(USER.email)})</label>
+      <div class="errmsg" id="rm-err">${esc(M.erreur || '')}</div>
+    </div>
+    <div class="row">${M.fini ? `<span class="sub">${faits} relance${faits > 1 ? 's' : ''} envoyée${faits > 1 ? 's' : ''}${rates ? ` · ${rates} non envoyée${rates > 1 ? 's' : ''}` : ''}</span>` : ''}<span class="spacer"></span>
+      <button class="btn" onclick="A.fermer()" ${M.enCours ? 'disabled' : ''}>${M.fini ? 'Fermer' : 'Annuler'}</button>
+      ${M.fini ? '' : `<button class="btn" id="rm-test" ${M.enCours || !choisis.length ? 'disabled' : ''} onclick="A.envoyerMasse(true)" title="Le premier client coché, envoyé à vous seul">M'envoyer un test</button>
+      <button class="btn ${M.confirmer ? 'danger' : 'primary'}" ${ferme || !choisis.length || M.enCours ? 'disabled' : ''} ${ferme ? 'title="Envoi aux clients pas encore ouvert"' : ''} onclick="A.envoyerMasse(false)">${M.enCours ? 'Envoi en cours…' : M.confirmer ? `Confirmer : envoyer ${choisis.length} relance${choisis.length > 1 ? 's' : ''} aux clients` : `Envoyer ${choisis.length} relance${choisis.length > 1 ? 's' : ''}`}</button>`}</div>`;
+}
+
+/** Objet et texte d'un client de la relance groupée : le modèle rendu tel quel, comme dans « Relancer » avant retouche. */
+function texteMasse(x, o) {
+  const mo = S.modeles.find((k) => k.code === x.code) || {};
+  const trame = (S.modeles.find((k) => k.code === 'ultime') || {}).corps || '';
+  const v = RL.variablesRelance(x.c, S.relances.aujourdhui, x.H, trame, o.rib && S.rib ? S.rib.mention : '');
+  v.signature = ''; // la fonction d'envoi pose la signature (service + logo)
+  let texte = RL.rendreModele(mo.corps || '', v).replace(/\s+$/, '');
+  if (!o.factures) texte = phraseFactures(texte, false);
+  return { objet: RL.rendreModele(mo.objet || '', v).trim(), texte, valide: mo.statut === 'valide' };
+}
+
+async function appelMasse(x, o, test) {
+  const c = x.c, t = texteMasse(x, o);
+  try {
+    const r = await sb.functions.invoke('relance', { body: {
+      quoi: 'envoyer', test, group_uuid: c.group_uuid, client: c.client, modele: x.code,
+      factures: c.factures.map((f) => ({ uuid: f.uuid, space: f.space, ref: f.ref, reste: f.reste })),
+      destinataires: test ? [] : c.contacts, repondre_a: o.repondre, copie_moi: o.copie, joindre_factures: o.factures, joindre_rib: Boolean(o.rib && S.rib),
+      objet: t.objet, texte: t.texte, service: o.service, confirme_renvoi: false,
+    } });
+    if (r.error) {
+      const j = await r.error.context?.json?.().catch(() => null);
+      if (j?.email) S.emails = [...(S.emails || []).filter((e) => e.id !== j.email.id), j.email];
+      return { ok: false, statut: r.error.context?.status || 0, msg: j?.error || r.error.message };
+    }
+    if (r.data?.email) S.emails = [...(S.emails || []).filter((e) => e.id !== r.data.email.id), r.data.email];
+    return r.data?.email?.statut === 'ok' ? { ok: true } : { ok: false, statut: 0, msg: 'réponse illisible' };
+  } catch (e) { return { ok: false, statut: 0, msg: e.message }; }
+}
+
+async function envoyerMasse(test) {
+  const M = S.masse; if (!M || M.enCours || M.fini || EMAIL_EN_COURS) return;
+  const o = M.opt;
+  o.repondre = String(o.repondre || '').trim().toLowerCase(); o.service = String(o.service || '').trim() || RL.SERVICE_DEFAUT;
+  M.erreur = '';
+  const choisis = M.L.filter((x) => x.coche && !x.motif && x.etat !== 'ok');
+  if (!choisis.length) { M.erreur = 'Aucun client coché.'; return dessinMasse(); }
+  if (!EMAIL_RE.test(o.repondre) || !o.repondre.endsWith('@thebureau.paris')) { M.erreur = 'Les réponses doivent arriver à une adresse @thebureau.paris.'; return dessinMasse(); }
+  const trou = choisis.find((x) => /\{[a-z_]+\}/.test(Object.values(texteMasse(x, o)).join(' ')));
+  if (trou) { M.erreur = `Le texte de ${trou.c.client} contient encore une variable entre accolades : corrigez le modèle « ${libModele(trou.code)} ».`; return dessinMasse(); }
+  if (test) {
+    const x = choisis[0];
+    M.enCours = true; EMAIL_EN_COURS = true; dessinMasse();
+    const r = await appelMasse(x, o, true);
+    M.enCours = false; EMAIL_EN_COURS = false;
+    if (r.ok) { journal('test de relance groupée', { resultat: `${x.c.client} · ${libModele(x.code)} · ${USER.email}` }); toast(`Test envoyé à ${USER.email} (${x.c.client})`); }
+    else M.erreur = `Test non envoyé : ${r.msg}`;
+    return dessinMasse();
+  }
+  if (!S.relancesManuelles) { M.erreur = 'L\'envoi des relances aux clients n\'est pas encore ouvert.'; return dessinMasse(); }
+  if (!M.confirmer) { M.confirmer = true; return dessinMasse(); } // deuxième clic pour confirmer
+  M.confirmer = false; M.enCours = true; EMAIL_EN_COURS = true;
+  for (const x of choisis) {
+    x.etat = 'envoi'; dessinMasse();
+    const r = await appelMasse(x, o, false);
+    if (r.ok) { x.etat = 'ok'; selRel().delete(x.c.group_uuid); journal('relance envoyée', { resultat: `${x.c.client} · ${libModele(x.code)} · ${(x.c.contacts || []).join(', ')} (relance groupée)` }); continue; }
+    x.etat = 'erreur'; x.msg = r.msg;
+    if (r.statut === 429 || r.statut === 403) { // limite des 24 h atteinte ou envoi refermé : on s'arrête là
+      for (const y of choisis) if (!y.etat) { y.etat = 'erreur'; y.msg = 'non envoyée : envoi arrêté (voir plus haut)'; }
+      break;
+    }
+  }
+  M.enCours = false; M.fini = true; EMAIL_EN_COURS = false;
+  const n = M.L.filter((x) => x.etat === 'ok').length;
+  if (n) toast(`${n} relance${n > 1 ? 's' : ''} envoyée${n > 1 ? 's' : ''}`);
+  dessinMasse();
+  if (n) { try { await calculerRelances(S.facturesOuvertes.filter((f) => f.state !== 'paid')); } catch (e) { console.warn('Relances non recalculées :', e.message); } }
+  renderBody();
+}
+
 // ---- textes des relances (à valider avant tout envoi)
 async function chargerModeles() {
   const { data, error } = await sb.from('modeles_relances').select('*').order('ordre');
@@ -347,7 +508,9 @@ function textesView() {
   if (!S.modeles) return `<div class="empty">Chargement des textes…</div>`;
   const nbValides = S.modeles.filter((m) => m.statut === 'valide').length;
   const clients = (S.relances?.clients || []).filter((c) => !c.exclu && !c.parti);
+  const nbAuto = S.modeles.filter((m) => m.envoi_auto).length;
   let h = `<div class="info"><b>Textes des relances : ${nbValides}/${S.modeles.length} validés.</b> Aucun envoi n'est possible tant que tous ne sont pas validés.
+    <br><b>Envoi automatique à l'échéance : ${nbAuto ? `${nbAuto}/${S.modeles.length} activé${nbAuto > 1 ? 's' : ''}` : 'tout est désactivé'}.</b> L'envoi automatique n'est pas encore en service : chaque interrupteur indique si ce texte partira seul, sans relecture, à l'échéance de son niveau quand il le sera. Seul un texte validé peut être activé.
     Variables : ${RL.VARIABLES.map((v) => `<code>{${v}}</code>`).join(' ')}.
     <button class="btn sm" style="margin-left:8px" onclick="A.vueRelances('calendrier')">Retour au calendrier</button></div>
     <div class="tools"><label class="sub">Aperçu avec le client <select class="search" style="width:320px" onchange="A.apercuClient(this.value)">${clients.slice(0, 200).map((c) => `<option value="${esc(c.cle)}" ${exempleClient('').cle === c.cle ? 'selected' : ''}>${esc(c.client)} · ${c.factures.length} facture(s)${c.particulier ? ' · particulier' : ''}</option>`).join('')}</select></label></div>`;
@@ -357,7 +520,7 @@ function textesView() {
       : '<span class="badge b-confirmer">Brouillon à valider</span>';
     h += `<div class="section">${esc(m.titre)} <small>version ${m.version} · ${m.destinataire === 'client' ? 'envoyé au client' : m.destinataire === 'interne' ? 'envoyé à Oscar et Charles' : 'envoyé à la main par les opérationnels'}</small></div>
       <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start">
-        <div>${statut}
+        <div>${statut}<div>${interAuto(m)}</div>
           <input id="mo-${m.code}" class="search" style="width:100%;margin:8px 0" value="${esc(m.objet)}" oninput="A.apercuMaj('${m.code}')">
           <textarea id="mc-${m.code}" rows="16" style="width:100%;border:1px solid var(--line);border-radius:8px;padding:8px;font-family:inherit;font-size:13px;line-height:1.45" oninput="A.apercuMaj('${m.code}')">${esc(m.corps)}</textarea>
           <div class="acts" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px"><button class="btn sm" onclick="A.enregistrerModele('${m.code}')">Enregistrer les modifications</button>
@@ -370,12 +533,35 @@ async function enregistrerModele(code) {
   const m = S.modeles.find((x) => x.code === code);
   const objet = $(`#mo-${code}`).value.trim(), corps = $(`#mc-${code}`).value.replace(/\s+$/, '');
   if (objet === m.objet && corps === m.corps) { toast('Aucune modification'); return; }
-  const maj = { objet, corps, version: m.version + 1, statut: 'brouillon', modifie_par_email: USER.email, modifie_le: new Date().toISOString(), valide_par_email: null, valide_le: null };
+  // un texte modifié repasse en brouillon et perd l'envoi automatique (à revalider, puis à réactiver)
+  const maj = { objet, corps, version: m.version + 1, statut: 'brouillon', modifie_par_email: USER.email, modifie_le: new Date().toISOString(), valide_par_email: null, valide_le: null,
+    ...(m.envoi_auto ? { envoi_auto: false, envoi_auto_par_email: USER.email, envoi_auto_le: new Date().toISOString() } : {}) };
   const { error } = await sb.from('modeles_relances').update(maj).eq('code', code);
   if (error) { toast(`Enregistrement impossible : ${error.message}`); return; }
   await sb.from('modeles_relances_historique').insert({ code, version: maj.version, objet, corps, statut: 'brouillon' });
   journal('texte de relance modifié', { resultat: `${m.titre} · version ${maj.version}` });
   await chargerModeles(); renderBody(); toast('Texte enregistré (à revalider)');
+}
+/** Interrupteur « envoi automatique à l'échéance » d'un modèle (désactivé par défaut ; seul un texte validé peut être activé). */
+function interAuto(m) {
+  const qui = m.envoi_auto_par_email ? ` · ${m.envoi_auto ? 'activé' : 'désactivé'} par ${esc(nomDepuisEmail(m.envoi_auto_par_email))} le ${new Date(m.envoi_auto_le).toLocaleDateString('fr-FR')}` : '';
+  const off = m.statut !== 'valide' && !m.envoi_auto;
+  return `<label class="inter${off ? ' off' : ''}" title="${off ? 'Validez d\'abord ce texte pour pouvoir l\'activer' : 'Envoi automatique de ce texte à l\'échéance de son niveau'}">
+    <input type="checkbox" ${m.envoi_auto ? 'checked' : ''} ${off ? 'disabled' : ''} onchange="A.envoiAuto('${m.code}',this.checked)"><span></span>
+    Envoi automatique : <b>${m.envoi_auto ? 'activé' : 'désactivé'}</b><small class="sub">${off ? ' · texte à valider d\'abord' : qui}</small></label>`;
+}
+async function envoiAuto(code, on) {
+  const m = S.modeles.find((x) => x.code === code); if (!m) return;
+  renderBody(); // l'interrupteur ne bouge qu'une fois le changement enregistré
+  const appliquer = async () => {
+    const { error } = await sb.from('modeles_relances').update({ envoi_auto: on, envoi_auto_par_email: USER.email, envoi_auto_le: new Date().toISOString() }).eq('code', code);
+    if (error) { toast(`Changement impossible : ${error.message}`); return; }
+    journal(on ? 'envoi automatique activé' : 'envoi automatique désactivé', { resultat: m.titre });
+    await chargerModeles(); renderBody(); toast(on ? 'Envoi automatique activé' : 'Envoi automatique désactivé');
+  };
+  if (!on) return appliquer();
+  if (m.statut !== 'valide') { toast('Validez d\'abord ce texte'); return; }
+  confirmBox('Activer l\'envoi automatique ?', `<p>${esc(m.titre)}, version ${m.version}.</p><p class="sub">Quand l'envoi automatique sera en service, ce texte partira seul, sans relecture, à l'échéance de ce niveau. Rien ne part tant que le verrou général des relances est fermé.</p>`, 'Activer', appliquer);
 }
 function validerModele(code) {
   const m = S.modeles.find((x) => x.code === code);
@@ -419,11 +605,12 @@ function relancesView() {
     </div></div>`;
   const q = Q.toLowerCase();
   const L = R.clients.filter((c) => (!c.parti || S.voirPartis) && (!Q || (c.client + ' ' + c.factures.map((f) => f.ref).join(' ')).toLowerCase().includes(q)));
-  h += `<table><thead><tr><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th><th class="num">Action</th></tr></thead><tbody>`;
-  if (!L.length) h += `<tr><td colspan="7" class="empty">Aucune facture en retard.</td></tr>`;
+  { const T = aCocher(); h += `<div class="tools" id="rel-sel">${barreSel()}</div>`;
+  h += `<table><thead><tr><th style="width:28px"><input type="checkbox" class="cb" id="rel-tout" ${T.length && T.every((c) => selRel().has(c.group_uuid)) ? 'checked' : ''} ${T.length ? '' : 'disabled'} onchange="A.selTout(this.checked)" title="Cocher les clients à relancer aujourd'hui (avec un contact, impayé non couvert par un avoir)"></th><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th><th class="num">Action</th></tr></thead><tbody>`; }
+  if (!L.length) h += `<tr><td colspan="8" class="empty">Aucune facture en retard.</td></tr>`;
   for (const c of L) {
     const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span> · ${esc(f.site)} · éch. ${dfr(f.echeance)} · ${eur(f.reste)}</div>`).join('') + (c.factures.length > 6 ? `<div class="sub">+ ${c.factures.length - 6} autre(s)</div>` : '');
-    h += `<tr class="${c.exclu || c.parti ? 'err' : ''}"><td><div class="strong">${esc(c.client)}</div>${c.particulier ? '<span class="badge b-part">Particulier : pas de frais de 40 €</span> ' : ''}${c.parti ? `<span class="badge b-refus">${esc(RL.MOTIF_PARTI)} : non relancé</span> ` : ''}${c.exclu ? `<span class="badge b-refus">Exclu${c.exclu.motif ? ' : ' + esc(c.exclu.motif) : ''}</span>` : ''}${avoirClient(c)}
+    h += `<tr class="${c.exclu || c.parti ? 'err' : ''}"><td>${caseRel(c)}</td><td><div class="strong">${esc(c.client)}</div>${c.particulier ? '<span class="badge b-part">Particulier : pas de frais de 40 €</span> ' : ''}${c.parti ? `<span class="badge b-refus">${esc(RL.MOTIF_PARTI)} : non relancé</span> ` : ''}${c.exclu ? `<span class="badge b-refus">Exclu${c.exclu.motif ? ' : ' + esc(c.exclu.motif) : ''}</span>` : ''}${avoirClient(c)}
         ${c.contacts?.length ? `<div class="sub" title="Contacts de facturation Archie : seuls destinataires des relances">✉ ${esc(c.contacts.join(', '))}</div>` : '<div class="sub">aucun contact de facturation dans Archie</div>'}</td>
       <td class="facs">${facs}</td><td class="num strong">${eur(c.total)}</td><td class="num">${c.retard_max} j</td>
       <td>${derniereRelance(c)}</td>
@@ -1765,7 +1952,13 @@ window.A = {
   togAll: (on) => { inTab('pret').filter(match).filter((l) => !isOk(l) && !isBusy(l)).forEach((l) => (on ? SEL.add(l.id) : SEL.delete(l.id))); renderBody(); },
   filtre: (k, v) => { FILT[k] = v; renderBody(); },
   pick: (id, on) => { if (on) PICK.add(id); else { PICK.delete(id); delete OVR[id]; } renderBody(); },
-  relanceBox, historiqueBox,
+  relanceBox, historiqueBox, relanceMasse, envoyerMasse, envoiAuto,
+  selRel: (g, on) => { if (on) selRel().add(g); else selRel().delete(g); majSel(); },
+  selTout: (on) => { for (const c of aCocher()) if (on) selRel().add(c.group_uuid); else selRel().delete(c.group_uuid); renderBody(); },
+  selAucun: () => { selRel().clear(); renderBody(); },
+  masseCoche: (i, on) => { const x = S.masse?.L[i]; if (x) { x.coche = on; S.masse.confirmer = false; dessinMasse(); } },
+  masseModele: (i, v) => { const x = S.masse?.L[i]; if (x) { x.code = v; S.masse.confirmer = false; dessinMasse(); } },
+  masseOpt: (k, v) => { if (!S.masse) return; S.masse.opt[k] = v; S.masse.confirmer = false; if (typeof v === 'boolean') dessinMasse(); },
   voirPartis: () => { if (S) { S.voirPartis = !S.voirPartis; renderBody(); } },
   choisir, montant, validerUne, refuserBox, annulerBox, impMontant, imputerBox, emailAvance, emailVirement, voirEmail,
   emails: () => { TAB = 'emails'; SEL = new Set(); render(); chargerEmails(); },
