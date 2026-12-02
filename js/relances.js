@@ -234,3 +234,28 @@ export function calendrier(factures, envoyees, exclus, maintenant = new Date(), 
   hors.total = Math.round(hors.total * 100) / 100;
   return { aujourdhui, creneau, clients, hors };
 }
+
+// ---------------------------------------------------------------------------- affichage commun
+// Utilisé tel quel par l'outil de Patrick (app.js) et par le Recouvrement du tableau de bord (tableau.js), pour que les
+// deux écrans montrent la même chose (demande de Charles, 02/12/2026).
+export const NIVEAU_MODELE = { niveau1: 1, niveau2: 2, niveau3: 3, niveau4: 4, niveau4_particulier: 4, ultime: 5 };
+export const ECART_RELANCES = 7; // jours au moins entre deux relances d'un même client
+export const libNiveau = (n) => (n ? `Niveau ${n} · ${LIBELLE_NIVEAU[n]}` : '—');
+/**
+ * Relance proposée, progressive : le niveau qui suit la dernière relance réellement envoyée par l'outil (premier contact :
+ * rappel courtois, ou relance simple au-delà de 7 jours de retard), au plus tôt 7 jours après la précédente (3 jours ouvrés
+ * après le niveau 4). Le retard reste affiché et la personne peut toujours choisir un autre modèle.
+ */
+export function relanceProposee(c, aujourdhui) {
+  const n = c.niveau_atteint || 0;
+  const niveau = n === 0 ? (c.retard_max > 7 ? 2 : 1) : Math.min(n + 1, 5);
+  const code = niveau === 5 ? 'ultime' : niveau === 4 && c.particulier ? 'niveau4_particulier' : `niveau${niveau}`;
+  let des = aujourdhui;
+  if (c.date_atteint) des = n >= 4 ? ajouterOuvres(c.date_atteint, 3) : ajouterJours(c.date_atteint, ECART_RELANCES);
+  return { niveau, code, des: des > aujourdhui ? des : aujourdhui, aRelancer: des <= aujourdhui };
+}
+export const libModele = (code) => (code === 'ultime' ? 'Ultime relance' : code === 'niveau4_particulier' ? 'Niveau 4 · dernier rappel (particulier)' : libNiveau(NIVEAU_MODELE[code]));
+/** Libellé de la dernière relance envoyée par l'outil : un particulier n'a pas l'avertissement des frais de 40 € au niveau 4. */
+export const libAtteint = (c) => (c.niveau_atteint === 4 && c.particulier ? libModele('niveau4_particulier') : libNiveau(c.niveau_atteint));
+/** Rappels automatiques envoyés par Archie pour les factures en retard du client : jours distincts, du plus ancien au plus récent. */
+export const rappelsArchie = (c) => [...new Set(c.factures.flatMap((f) => f.rappels_archie || []))].sort();

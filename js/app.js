@@ -2,8 +2,8 @@
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
 import { lireReleve } from './releve.js?v=20261127-10';
 import * as E from './engine.js?v=20261130-1';
-import * as RL from './relances.js?v=20261130-2';
-import * as D from './relances-donnees.js?v=20261130-2';
+import * as RL from './relances.js?v=20261202-1';
+import * as D from './relances-donnees.js?v=20261202-1';
 
 const C = window.CONFIG || {};
 const XLSX = window.XLSX;
@@ -122,7 +122,7 @@ async function actualiserRelances() {
   etat.relancesEnCours = false;
   if (S === etat) renduSansCouperLaSaisie();
 }
-const NIV = (n) => (n ? `Niveau ${n} · ${RL.LIBELLE_NIVEAU[n]}` : '—');
+const NIV = RL.libNiveau;
 /**
  * Factures réglées depuis l'outil (pointage, imputation d'avance) : retirées tout de suite du calendrier des relances
  * — et donc de la page de suivi, qui lit le calendrier enregistré — sans attendre la prochaine lecture d'Archie.
@@ -151,22 +151,15 @@ function avoirClient(c) {
 }
 
 // ---- relances envoyées à la main (étape 1, demande de Charles du 30/11/2026) : fonction « relance », rien d'automatique
-const NIVEAU_MODELE = { niveau1: 1, niveau2: 2, niveau3: 3, niveau4: 4, niveau4_particulier: 4, ultime: 5 };
-const ECART_RELANCES = 7; // jours au moins entre deux relances d'un même client
-/**
- * Relance proposée, progressive : le niveau qui suit la dernière relance réellement envoyée (premier contact : rappel courtois,
- * ou relance simple au-delà de 7 jours de retard), au plus tôt 7 jours après la précédente (3 jours ouvrés après le niveau 4).
- * Le retard reste affiché et la personne peut toujours choisir un autre modèle.
- */
-function relanceProposee(c, aujourdhui) {
-  const n = c.niveau_atteint || 0;
-  const niveau = n === 0 ? (c.retard_max > 7 ? 2 : 1) : Math.min(n + 1, 5);
-  const code = niveau === 5 ? 'ultime' : niveau === 4 && c.particulier ? 'niveau4_particulier' : `niveau${niveau}`;
-  let des = aujourdhui;
-  if (c.date_atteint) des = n >= 4 ? RL.ajouterOuvres(c.date_atteint, 3) : RL.ajouterJours(c.date_atteint, ECART_RELANCES);
-  return { niveau, code, des: des > aujourdhui ? des : aujourdhui, aRelancer: des <= aujourdhui };
+// règles et libellés communs avec le Recouvrement du tableau de bord (relances.js)
+const { NIVEAU_MODELE, relanceProposee, libModele } = RL;
+/** Colonne « Dernière relance » (même affichage que le tableau de bord) : relance de l'outil, puis rappels automatiques d'Archie. */
+function derniereRelance(c) {
+  const A = RL.rappelsArchie(c);
+  const archie = A.length ? `<div class="sub" title="Rappels automatiques envoyés par Archie">${A.length} rappel${A.length > 1 ? 's' : ''} Archie · dernier le ${dfr(A[A.length - 1])}</div>` : '';
+  if (c.niveau_atteint) return `${esc(RL.libAtteint(c))}<div class="sub">le ${dfr(c.date_atteint)}</div>${archie}`;
+  return A.length ? `<span class="sub">aucune relance de l'outil</span>${archie}` : '<span class="sub">aucune relance</span>';
 }
-const libModele = (code) => (code === 'ultime' ? 'Ultime relance' : code === 'niveau4_particulier' ? 'Niveau 4 · dernier rappel (particulier)' : NIV(NIVEAU_MODELE[code]));
 
 /** Historique d'un client : relances et emails envoyés par l'outil, rappels faits par Archie (du plus récent au plus ancien). */
 async function historiqueClient(c) {
@@ -433,7 +426,7 @@ function relancesView() {
     h += `<tr class="${c.exclu || c.parti ? 'err' : ''}"><td><div class="strong">${esc(c.client)}</div>${c.particulier ? '<span class="badge b-part">Particulier : pas de frais de 40 €</span> ' : ''}${c.parti ? `<span class="badge b-refus">${esc(RL.MOTIF_PARTI)} : non relancé</span> ` : ''}${c.exclu ? `<span class="badge b-refus">Exclu${c.exclu.motif ? ' : ' + esc(c.exclu.motif) : ''}</span>` : ''}${avoirClient(c)}
         ${c.contacts?.length ? `<div class="sub" title="Contacts de facturation Archie : seuls destinataires des relances">✉ ${esc(c.contacts.join(', '))}</div>` : '<div class="sub">aucun contact de facturation dans Archie</div>'}</td>
       <td class="facs">${facs}</td><td class="num strong">${eur(c.total)}</td><td class="num">${c.retard_max} j</td>
-      <td>${c.niveau_atteint ? `${esc(NIV(c.niveau_atteint))}<div class="sub">le ${dfr(c.date_atteint)}</div>` : '<span class="sub">aucune relance</span>'}</td>
+      <td>${derniereRelance(c)}</td>
       <td>${c.parti ? '<span class="sub">aucune (plus d\'abonnement)</span>' : c.exclu ? '<span class="sub">aucune (exclu)</span>' : (() => { const p = relanceProposee(c, R.aujourdhui); return `<span class="badge b-niv">${esc(libModele(p.code))}</span><div class="sub">${p.aRelancer ? 'à relancer' : `pas avant le ${dfr(p.des)}`}</div>`; })()}</td>
       <td class="num" style="white-space:nowrap">${!c.group_uuid ? '' : `${!c.exclu && !c.parti ? `<button class="btn sm primary" onclick="A.relanceBox('${c.group_uuid}')">Relancer</button> ` : ''}<button class="btn sm" onclick="A.historiqueBox('${c.group_uuid}')">Historique</button> ${c.exclu ? `<button class="btn sm" onclick="A.reintegrer('${c.group_uuid}')">Réintégrer</button>` : `<button class="btn sm danger" onclick="A.exclureBox('${c.group_uuid}')">Exclure</button>`}`}</td></tr>`;
   }

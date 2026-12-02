@@ -4,6 +4,7 @@
 // Toutes les données passent par la fonction « tableau » ; aucune clé ni donnée dans cette page.
 
 import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261130-3';
+import { relanceProposee, libModele, libNiveau, libAtteint, rappelsArchie, MOTIF_PARTI } from './relances.js?v=20261202-1';
 
 const C = window.CONFIG || {};
 const $ = (s) => document.querySelector(s);
@@ -27,7 +28,7 @@ const ONGLETS = [
 
 let sb = null, PRENOM = '', ONGLET = 'recouvrement';
 let REC = null; // { R, chargement, maj, erreur, erreurMaj, dernierEssai }
-let TRI = 'retard', Q = '';
+let TRI = 'retard', Q = '', NIV_F = 'tous', VOIR_PARTIS = false; // recouvrement : tri, recherche, niveau selon le retard, clients partis affichés
 let OCC = null; // { inst: { calcule_le, par, donnees }, chargement, maj, progression, erreur, erreurMaj }
 // Filtre bâtiment commun à tous les onglets (demande de Charles, 30/11/2026) : choisi dans un onglet, il vaut partout,
 // chiffres du haut compris, et reste choisi à la visite suivante.
@@ -148,7 +149,7 @@ function nav() {
   const R = REC?.R, T = OCC?.inst?.donnees?.total, K = OCC?.inst?.donnees?.clients, RV = lignesRevalo();
   const nb = {
     revalo: RV ? RV.filter((r) => r.cat === 'bureaux' && A_TRAITER.has(r.statut)).length : null,
-    recouvrement: R ? R.clients.length : null,
+    recouvrement: R ? R.clients.filter((c) => !c.exclu && !c.parti).length : null,
     occupation: T ? pct(T.surface_occupee, T.surface) : null,
     clients: K ? K.length : null,
     plan: null,
@@ -203,67 +204,108 @@ function clientsRec(R) {
     const factures = c.factures.filter((f) => batDuSite(f.site) === BAT);
     if (!factures.length) return null;
     const avoirs = (c.avoirs || []).filter((a) => batDuSite(a.site) === BAT);
-    return { ...c, factures, avoirs, sites: [BATIMENTS.find((b) => b.code === BAT).nom],
-      total: Math.round(factures.reduce((s, f) => s + Number(f.reste || 0), 0) * 100) / 100,
-      total_avoirs: Math.round(avoirs.reduce((s, a) => s + Number(a.reste || 0), 0) * 100) / 100,
-      retard_max: Math.max(...factures.map((f) => (f.echeance ? jours(R.aujourdhui, f.echeance) : 0))) };
+    const total = Math.round(factures.reduce((s, f) => s + Number(f.reste || 0), 0) * 100) / 100;
+    const total_avoirs = Math.round(avoirs.reduce((s, a) => s + Number(a.reste || 0), 0) * 100) / 100;
+    // un même bâtiment = une même société : l'avoir peut solder l'impayé jusqu'à son montant
+    const imputables = Math.min(total, total_avoirs);
+    return { ...c, factures, avoirs, sites: [BATIMENTS.find((b) => b.code === BAT).nom], total, total_avoirs, avoirs_imputables: imputables,
+      couverture: imputables >= total - 0.01 && total > 0 ? 'totale' : imputables > 0.005 ? 'partielle' : null,
+      retard_max: Math.max(...factures.map((f) => f.retard ?? (f.echeance ? jours(R.aujourdhui, f.echeance) : 0))),
+      niveau_retard: Math.max(...factures.map((f) => f.niveau_retard || 0)) };
   }).filter(Boolean);
 }
+// Liste, colonnes et règles identiques à l'écran « Relances » de l'outil de Patrick (demande de Charles, 02/12/2026) :
+// mêmes clients (exclus affichés et signalés, clients partis à part), même relance proposée, mêmes rappels Archie.
+const NIV_REC = [['tous', 'Tous les niveaux'], ['5', 'Niveau 5 · ultime'], ['4', 'Niveau 4'], ['3', 'Niveau 3'], ['2', 'Niveau 2'], ['1', 'Niveau 1']];
+const actifsRec = (L) => L.filter((c) => !c.exclu && !c.parti);
 
 function vueRecouvrement() {
   if (!REC || (REC.chargement && !REC.R)) return attente();
   const R = REC.R;
-  let h = tete('Recouvrement', 'Clients au niveau 5 de relance : la liste suivie par Oscar.', fraicheur(R?.calcule_le, REC.maj, REC.erreurMaj, 'b-actualiser'));
+  let h = tete('Recouvrement', 'Clients en retard de paiement et relance proposée : la même liste que l\'écran Relances de l\'outil de Patrick.', fraicheur(R?.calcule_le, REC.maj, REC.erreurMaj, 'b-actualiser'));
   if (REC.erreur && !R) return h + `<div class="empty">Chargement impossible : ${esc(REC.erreur)}</div>`;
   if (!R) return h + `<div class="empty">Lecture d'Archie en cours…</div>`;
-  const tous = clientsRec(R);
+  const tous = clientsRec(R), actifs = actifsRec(tous);
+  const partis = tous.filter((c) => c.parti), exclus = tous.filter((c) => c.exclu && !c.parti);
+  const somme = (L) => L.reduce((s, c) => s + c.total, 0);
+  const A = actifs.filter((c) => c.avoirs?.length);
   h += kpis([
-    { l: 'Clients au niveau 5', v: String(tous.length) },
-    { l: 'Restant dû', v: eur0(tous.reduce((s, c) => s + c.total, 0)), c: 'neg' },
-    { l: 'Factures concernées', v: String(tous.reduce((s, c) => s + c.factures.length, 0)) },
-    { l: 'Avoirs disponibles', v: eur0(tous.reduce((s, c) => s + (c.total_avoirs || 0), 0)), s: `${tous.filter((c) => c.avoirs?.length).length} clients` },
+    { l: 'Clients à relancer', v: String(actifs.length), s: `${actifs.reduce((s, c) => s + c.factures.length, 0)} factures` },
+    { l: 'Restant dû', v: eur0(somme(actifs)), c: 'neg' },
+    { l: 'Exclus · ne pas relancer', v: String(exclus.length), s: exclus.length ? eur0(somme(exclus)) : '' },
+    { l: 'Avoirs disponibles', v: eur0(A.reduce((s, c) => s + (c.total_avoirs || 0), 0)), s: (() => { const n = A.filter((c) => c.couverture === 'totale').length; return `${A.length} client${A.length > 1 ? 's' : ''}${n ? ` · ${n} entièrement couvert${n > 1 ? 's' : ''}` : ''}`; })() },
   ]);
+  // factures des clients à relancer, par niveau selon le retard (même tableau que l'outil de Patrick)
+  const F = actifs.flatMap((c) => c.factures);
+  h += `<div class="niveaux">${[1, 2, 3, 4, 5].map((n) => { const L = F.filter((f) => f.niveau_retard === n); return `<div class="nv${NIV_F === String(n) ? ' on' : ''}" data-niv="${n}"><div class="l">${esc(libNiveau(n))}</div><div class="v">${L.length} facture${L.length > 1 ? 's' : ''}</div><div class="s">${eur0(L.reduce((s, f) => s + Number(f.reste || 0), 0))}</div></div>`; }).join('')}</div>`;
+  h += `<p class="note envoi">Prochain envoi possible : ${R.creneau ? `${dfr(R.creneau)} à 8 h` : '—'}${R.actives ? '' : ' · lecture seule, aucune relance n\'est envoyée'}${R.hors?.factures ? ` · hors périmètre (échues avant le 01/09/2026) : ${R.hors.factures} facture${R.hors.factures > 1 ? 's' : ''}, ${eur0(R.hors.total)}` : ''}.</p>`;
   h += `<div class="filtres"><input class="search" id="q" placeholder="Client, email, facture…" value="${esc(Q)}">
     ${choix('BAT', BAT, OPT_BATS())}
+    ${choix('NIV_REC', NIV_F, NIV_REC)}
     ${choix('TRI', TRI, [['retard', 'Trier par retard'], ['montant', 'Trier par montant'], ['relances', 'Trier par relances']])}
     <span class="compte-res" id="rec-compte"></span></div>
-    <div class="tablewrap"><table class="rec"><thead><tr><th>Retard</th><th>Client</th><th class="num">Relances</th><th>Contact</th><th class="num">Montant dû</th></tr></thead><tbody id="corps"></tbody></table></div>
-    ${!R.actives ? '<p class="note">Relances automatiques pas encore activées : le niveau 5 est estimé d\'après le retard de la facture la plus ancienne de chaque client.</p>' : ''}
+    <div class="tablewrap"><table class="rec"><thead><tr><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th></tr></thead><tbody id="corps"></tbody></table></div>
+    ${partis.length ? `<p class="note">${partis.length} client${partis.length > 1 ? 's' : ''} sans abonnement en cours, non relancé${partis.length > 1 ? 's' : ''} : ${eur0(somme(partis))}${partis.some((c) => c.couverture === 'totale') ? `, dont ${partis.filter((c) => c.couverture === 'totale').length} entièrement couvert(s) par un avoir` : ''}.
+      <button class="lienbtn" id="b-partis">${VOIR_PARTIS ? 'masquer' : 'voir la liste'}</button></p>` : ''}
+    <p class="note">La relance proposée suit les relances envoyées par l'outil ; les rappels automatiques d'Archie sont indiqués à part.</p>
     <div style="height:60px"></div>`;
   return h;
 }
 
 function lignes() {
   const R = REC?.R; if (!R || !$('#corps')) return;
-  const tous = clientsRec(R);
+  const tous = clientsRec(R), actifs = actifsRec(tous);
   const q = Q.trim().toLowerCase();
-  const L = tous.filter((c) => !q || [c.client, c.manager, c.manager_email, ...(c.contacts || []), ...c.factures.map((f) => f.ref)].join(' ').toLowerCase().includes(q));
+  const L = tous.filter((c) => (!c.parti || VOIR_PARTIS) && (NIV_F === 'tous' || c.niveau_retard === Number(NIV_F))
+    && (!q || [c.client, c.manager, c.manager_email, ...(c.contacts || []), ...c.factures.map((f) => f.ref)].join(' ').toLowerCase().includes(q)));
   const cle = { retard: (c) => c.retard_max, montant: (c) => c.total, relances: (c) => c.relances.length };
-  L.sort((a, b) => cle[TRI](b) - cle[TRI](a) || b.retard_max - a.retard_max);
-  $('#rec-compte').textContent = L.length === tous.length ? `${tous.length} clients` : `${L.length} sur ${tous.length}`;
+  // clients à relancer d'abord, puis exclus, puis clients partis (comme l'outil de Patrick, qui grise les deux derniers)
+  const rang = (c) => (c.parti ? 2 : c.exclu ? 1 : 0);
+  L.sort((a, b) => rang(a) - rang(b) || cle[TRI](b) - cle[TRI](a) || b.retard_max - a.retard_max);
+  const nA = L.filter((c) => !c.exclu && !c.parti).length;
+  $('#rec-compte').textContent = nA === actifs.length ? `${actifs.length} clients à relancer` : `${nA} sur ${actifs.length} clients à relancer`;
   $('#corps').innerHTML = L.length ? L.map((c) => ligne(c, R)).join('')
-    : `<tr><td colspan="5" class="empty">${tous.length ? 'Aucun client ne correspond à la recherche.' : 'Aucun client au niveau 5.'}</td></tr>`;
+    : `<tr><td colspan="6" class="empty">${tous.length ? 'Aucun client ne correspond.' : 'Aucune facture en retard.'}</td></tr>`;
+}
+
+/** Avoirs Archie disponibles : même phrase que l'outil de Patrick (à imputer dans Archie avant de relancer). */
+function avoirRec(c) {
+  if (!c.avoirs?.length) return '';
+  const portee = c.couverture === 'totale' ? 'suffit à solder tout l\'impayé'
+    : c.couverture === 'partielle' ? `peut solder ${eur(c.avoirs_imputables)} sur ${eur(c.total)}` : 'émis par une autre société : ne peut pas solder ces factures';
+  return `<div class="avoir">Avoir disponible : <b>${eur(c.total_avoirs)}</b> · ${portee}${c.avoirs.map((a) =>
+    `<div class="sub">${esc(a.ref || 'sans numéro')}${a.date ? ` du ${dfr(a.date)}` : ''} · ${esc(a.site || '')} · ${eur(a.reste)}</div>`).join('')}</div>`;
+}
+/** Dernière relance : celle de l'outil (niveau et date), puis les rappels automatiques d'Archie. */
+function derniereRec(c) {
+  const A = rappelsArchie(c);
+  const archie = A.length ? `<div class="sub" title="Rappels automatiques envoyés par Archie">${A.length} rappel${A.length > 1 ? 's' : ''} Archie · dernier le ${dfr(A[A.length - 1])}</div>` : '';
+  if (c.niveau_atteint) return `${esc(libAtteint(c))}<div class="sub">le ${dfr(c.date_atteint)}</div>${archie}`;
+  return A.length ? `<span class="sub">aucune relance de l'outil</span>${archie}` : '<span class="sub">aucune relance</span>';
+}
+/** Relance proposée : la même que l'outil de Patrick ; aucune pour un client exclu ou parti. */
+function proposeeRec(c, R) {
+  if (c.parti) return '<span class="sub">aucune (plus d\'abonnement)</span>';
+  if (c.exclu) return '<span class="sub">aucune (exclu)</span>';
+  const p = relanceProposee(c, R.aujourdhui);
+  return `<span class="niv">${esc(libModele(p.code))}</span><div class="sub">${p.aRelancer ? 'à relancer' : `pas avant le ${dfr(p.des)}`}</div>`;
 }
 
 function ligne(c, R) {
-  const depuis = c.date_niveau5 ? Math.max(0, jours(R.aujourdhui, c.date_niveau5)) : null;
   const classe = c.retard_max >= 60 ? 'max' : c.retard_max >= 30 ? 'fort' : '';
-  const derniere = c.relances.length ? c.relances[c.relances.length - 1] : null;
-  const emails = (c.contacts || []).map((e) => [e, '']);
-  if (c.manager_email && !(c.contacts || []).includes(c.manager_email)) emails.push([c.manager_email, 'responsable']);
-  // avoirs encore disponibles : numéro et date de chacun (montant restant si le client en a plusieurs)
-  const avoir = c.avoirs?.length ? `<div class="avoir">Avoir ${eur(c.total_avoirs)}${c.avoirs.map((a) =>
-    `<div class="sub">${esc(a.ref || 'sans numéro')}${a.date ? ` du ${dfr(a.date)}` : ''}${c.avoirs.length > 1 ? ` · ${eur(a.reste)}` : ''}</div>`).join('')}</div>` : '';
-  const facs = c.factures.map((f) => `<li>${esc(f.ref)} · ${esc(f.site)} · échéance ${dfr(f.echeance)} · ${eur(f.reste)}</li>`).join('');
-  return `<tr>
-    <td class="c-retard"><span class="retard ${classe}">${c.retard_max} j</span>
-      ${depuis !== null ? `<div class="sub" style="margin-top:4px">niv. 5 depuis ${depuis} j</div>` : ''}</td>
-    <td class="c-client"><div class="client">${esc(c.client)}${c.particulier ? '<span class="tag">particulier</span>' : ''}</div>
-      <details class="mini" data-c="${esc(c.client)}" ${OUVERTS.has(c.client) ? 'open' : ''}><summary>${c.factures.length} facture${c.factures.length > 1 ? 's' : ''} · ${esc((c.sites || []).join(' + '))}</summary><ul>${facs}</ul></details></td>
-    <td class="num c-rel"><b>${c.relances.length}</b><div class="sub">${derniere ? `le ${dfr(derniere)}` : 'aucune'}</div></td>
-    <td class="contact c-contact">${c.manager ? `<div>${esc(c.manager)}</div>` : ''}
-      ${emails.map(([e, role]) => `<div><a href="mailto:${esc(e)}">${esc(e)}</a>${role ? ` <span class="sub">(${role})</span>` : ''}</div>`).join('') || '<span class="sub">aucun email dans Archie</span>'}</td>
-    <td class="num c-montant"><div class="montant">${eur(c.total)}</div>${avoir}</td>
+  const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span> · ${esc(f.site)} · <span class="nw">éch. ${dfr(f.echeance)} · ${eur(f.reste)}</span></div>`).join('')
+    + (c.factures.length > 6 ? `<div class="sub">+ ${c.factures.length - 6} autre(s)</div>` : '');
+  const etiquettes = (c.particulier ? '<span class="tag">Particulier : pas de frais de 40 €</span>' : '')
+    + (c.parti ? `<span class="tag gris">${esc(MOTIF_PARTI)} : non relancé</span>` : '')
+    + (c.exclu ? `<span class="tag gris">Exclu${c.exclu.motif ? ' : ' + esc(c.exclu.motif) : ''}</span>` : '');
+  return `<tr class="${c.exclu || c.parti ? 'eteint' : ''}">
+    <td class="c-client"><div class="client">${esc(c.client)}</div>${etiquettes ? `<div class="tags">${etiquettes}</div>` : ''}${avoirRec(c)}
+      ${c.contacts?.length ? `<div class="sub contact">✉ ${c.contacts.map((e) => `<a href="mailto:${esc(e)}">${esc(e)}</a>`).join(', ')}</div>` : '<div class="sub">aucun contact de facturation dans Archie</div>'}</td>
+    <td class="c-facs facs">${facs}</td>
+    <td class="num c-montant"><div class="montant">${eur(c.total)}</div></td>
+    <td class="num c-retard"><span class="retard ${classe}">${c.retard_max} j</span></td>
+    <td class="c-rel">${derniereRec(c)}</td>
+    <td class="c-prop">${proposeeRec(c, R)}</td>
   </tr>`;
 }
 
@@ -271,6 +313,7 @@ function ligne(c, R) {
 /** Filtres en liste déroulante : variable d'état modifiée, puis liste rafraîchie (sans redessiner la page). */
 const FILTRES = {
   TRI: [(v) => (TRI = v), () => lignes()],
+  NIV_REC: [(v) => (NIV_F = v), () => lignes()],
   BAT: [(v) => { BAT = v; if (v !== 'tous') PLAN_BAT = v; try { localStorage.setItem('tb_bat', v); } catch { /* stockage indisponible */ } }, () => rendu()],
   OCC_STATUT: [(v) => (OCC_STATUT = v), () => lignesBureaux()],
   CLI_TRI: [(v) => (CLI_TRI = v), () => lignesClients()],
@@ -283,8 +326,10 @@ document.addEventListener('change', (e) => {
   poser(s.value); s.classList.toggle('actif', s.selectedIndex > 0); rafraichir();
 });
 document.addEventListener('click', (e) => {
-  const t = e.target.closest('#b-actualiser, #b-occ-actualiser, [data-fiche], [data-pbat], [data-pz], #b-fermer-detail');
+  const t = e.target.closest('#b-actualiser, #b-occ-actualiser, [data-fiche], [data-pbat], [data-pz], #b-fermer-detail, #b-partis, [data-niv]');
   if (!t) return;
+  if (t.id === 'b-partis') { VOIR_PARTIS = !VOIR_PARTIS; rendu(); return; }
+  if (t.dataset.niv) { NIV_F = NIV_F === t.dataset.niv ? 'tous' : t.dataset.niv; rendu(); return; }
   if (t.dataset.pbat) { PLAN_BAT = t.dataset.pbat; PLAN_CHOIX = null; if (BAT !== 'tous') { BAT = PLAN_BAT; try { localStorage.setItem('tb_bat', BAT); } catch { /* stockage indisponible */ } } rendu(); return; }
   if (t.dataset.pz) { PLAN_CHOIX = PLAN_CHOIX === t.dataset.pz ? null : t.dataset.pz; afficherChoixPlan(); return; }
   if (t.id === 'b-fermer-detail') { PLAN_CHOIX = null; afficherChoixPlan(); return; }
@@ -452,10 +497,10 @@ function lignesBureaux() {
 const CAT_COURT = { bureaux: 'bureau', coresidents: 'co-résident', itinerants: 'itinérant', parking: 'parking', domiciliation: 'domiciliation', autres: 'autre' };
 const normNom = (s) => String(s ?? '').toUpperCase().replace(/\s*\(.*?\)\s*/g, ' ').replace(/[^A-Z0-9]+/g, ' ').trim();
 
-/** Impayés au niveau 5 (onglet Recouvrement), par nom de client. */
+/** Impayés au niveau 5 (onglet Recouvrement : clients relancés, niveau selon le retard), par nom de client. */
 function impayes() {
   const m = new Map();
-  for (const c of REC?.R?.clients || []) m.set(normNom(c.client), c);
+  for (const c of REC?.R?.clients || []) if (!c.exclu && !c.parti && c.niveau_retard >= 5) m.set(normNom(c.client), c);
   return m;
 }
 

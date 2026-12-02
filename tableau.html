@@ -120,8 +120,29 @@ table.synth tr.total td{font-weight:700;border-top:1px solid var(--ink2);border-
 details.mini summary{cursor:pointer;color:var(--mute);font-size:12.5px;margin-top:2px}
 details.mini ul{margin:6px 0 0;padding-left:16px;font-size:12.5px;color:var(--ink2)}
 .contact div{overflow-wrap:anywhere}
+.contact{overflow-wrap:anywhere;margin-top:3px}
 .montant{font-weight:700}
-.avoir{margin-top:4px;font-size:12.5px;color:var(--green)}
+.avoir{margin-top:6px;font-size:12.5px;color:#065F46;background:#ECFDF5;border-radius:8px;padding:5px 8px;max-width:300px}
+.avoir .sub{color:#047857}
+td.facs{font-size:12.5px;color:var(--ink2);line-height:1.6}
+.ref{font-variant-numeric:tabular-nums}
+.niv{display:inline-block;font-size:12px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--red-l);color:var(--red);white-space:nowrap}
+td.c-prop{white-space:nowrap}
+.tags{margin-top:3px;display:flex;flex-wrap:wrap;gap:4px}
+.tags .tag{margin:0;border-radius:6px;line-height:1.5}
+.nw{white-space:nowrap}
+.tag.gris{background:var(--soft)}
+table.rec tr.eteint td{color:var(--faint)}
+table.rec tr.eteint .client,table.rec tr.eteint .montant{color:var(--mute)}
+table.rec tr.eteint .retard{background:var(--soft);color:var(--mute)}
+.niveaux{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin:-14px 0 0}
+.note.envoi{margin:8px 0 20px}
+.nv{border:1px solid var(--line);border-radius:10px;padding:8px 12px;cursor:pointer}
+.nv:hover{border-color:var(--ink2)}
+.nv.on{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink)}
+.nv .l{font-size:12px;color:var(--mute);line-height:1.35}
+.nv .v{font-weight:600;font-size:14px;margin-top:2px;font-variant-numeric:tabular-nums}
+.nv .s{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
 
 /* clients */
 .lien{background:none;border:none;padding:0;text-align:left;color:var(--ink);font-weight:600}
@@ -173,7 +194,7 @@ svg.plan text{pointer-events:none;font-family:inherit}
 .err{color:var(--red);font-size:13px;min-height:18px}
 .deux{display:grid;grid-template-columns:1fr 1fr;gap:28px}
 
-@media (max-width:900px){ .kpis{grid-template-columns:repeat(2,minmax(0,1fr))} .deux{grid-template-columns:1fr} }
+@media (max-width:900px){ .kpis{grid-template-columns:repeat(2,minmax(0,1fr))} .niveaux{grid-template-columns:repeat(3,minmax(0,1fr))} .deux{grid-template-columns:1fr} }
 @media (max-width:760px){
   .wrap{padding:0 14px}
   .hbar{gap:12px;height:auto;flex-wrap:wrap;padding-top:8px}
@@ -183,13 +204,16 @@ svg.plan text{pointer-events:none;font-family:inherit}
   .kpi{padding:11px 12px} .kpi .v{font-size:19px}
   .search{width:100%}
   .compte-res{margin-left:0}
+  .niveaux{display:flex;overflow-x:auto;scrollbar-width:none;margin:-14px -14px 0;padding:0 14px}
+  .nv{flex:0 0 132px}
   table.rec thead{display:none}
   table.rec,table.rec tbody{display:block;width:100%}
   table.rec tr{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:10px}
   table.rec td{display:block;border:none;padding:2px 0;min-width:0}
   table.rec td.num{text-align:right}
-  td.c-retard{order:1} td.c-montant{order:2} td.c-client{order:3;grid-column:1/-1} td.c-rel{order:4;text-align:left!important} td.c-contact{order:5}
+  td.c-retard{order:1;text-align:left!important} td.c-montant{order:2} td.c-client{order:3;grid-column:1/-1} td.c-facs{order:4;grid-column:1/-1} td.c-rel{order:5} td.c-prop{order:6;text-align:right}
   table.rec td.empty{grid-column:1/-1}
+  table.rec td.c-prop{white-space:normal} table.rec .niv{white-space:normal}
   .etages{grid-template-columns:1fr} .etage.large{grid-column:auto}
   .detail{right:12px;left:12px;bottom:12px;width:auto}
 }
@@ -206,6 +230,6 @@ svg.plan text{pointer-events:none;font-family:inherit}
 
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
-<script type="module" src="js/tableau.js?v=20261130-6"></script>
+<script type="module" src="js/tableau.js?v=20261202-1"></script>
 </body>
 </html>
