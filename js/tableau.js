@@ -5,8 +5,8 @@
 // Toutes les données passent par la fonction « tableau » ; aucune clé ni donnée dans cette page.
 
 import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261130-3';
-import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261204-3';
-import { installerRelances } from './relance-ui.js?v=20261204-3';
+import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261204-4';
+import { installerRelances } from './relance-ui.js?v=20261204-4';
 
 const C = window.CONFIG || {};
 const $ = (s) => document.querySelector(s);
@@ -66,18 +66,20 @@ async function rechargerRecouvrement() {
 const RU = installerRelances({
   sb: () => sb, etat: () => RS, email: () => COMPTE?.email || '', toast, fermer: fermerFenetre, rendre: () => rendu(),
   occupe: (v) => (v === undefined ? OCCUPE : (OCCUPE = v)), apresEnvoi: rechargerRecouvrement, visibles: () => VISIBLES,
+  journal: (action, champs = {}) => sb.from('journal').insert({ action, releve_id: null, ...champs }).then(({ error }) => { if (error) console.warn('Journal :', error.message); }),
 });
 /** Sans compte de l'outil de pointage : on explique comment faire au lieu d'ouvrir une fenêtre qui échouerait. */
 function sansCompte() {
   $('#modal').className = 'modal';
   $('#modal').innerHTML = `<h3>Connexion nécessaire</h3>
-    <p>Pour relancer un client ou voir son historique, connectez-vous d'abord à l'outil de pointage avec votre compte autorisé, dans ce navigateur. Revenez ensuite sur cette page : les boutons fonctionneront.</p>
+    <p>Pour relancer ou exclure un client, ou voir son historique, connectez-vous d'abord à l'outil de pointage avec votre compte autorisé, dans ce navigateur. Revenez ensuite sur cette page : les boutons fonctionneront.</p>
     <div class="row"><button class="btn" onclick="A.fermer()">Fermer</button><a class="btn primary" href="./" target="_blank" rel="noopener">Ouvrir l'outil de pointage</a></div>`;
   $('#mbg').classList.add('show');
 }
 const avecCompte = (f) => (...a) => (COMPTE ? f(...a) : sansCompte());
 window.A = { ...RU.actions, fermer: fermerFenetre,
-  relanceBox: avecCompte(RU.actions.relanceBox), historiqueBox: avecCompte(RU.actions.historiqueBox), relanceMasse: avecCompte(RU.actions.relanceMasse) };
+  relanceBox: avecCompte(RU.actions.relanceBox), historiqueBox: avecCompte(RU.actions.historiqueBox), relanceMasse: avecCompte(RU.actions.relanceMasse),
+  exclureBox: avecCompte(RU.actions.exclureBox), reintegrer: avecCompte(RU.actions.reintegrer) };
 async function lireCompte() {
   try { const { data } = await sb.auth.getSession(); COMPTE = data.session?.user?.email ? { email: data.session.user.email } : null; } catch { COMPTE = null; }
 }
@@ -227,6 +229,7 @@ function rendu() {
   const defilement = window.scrollY, actif = document.activeElement?.id, curseur = ['q', 'oq', 'cq', 'rq', 'pq'].includes(actif) ? document.activeElement.selectionStart : null;
   const vues = { recouvrement: [vueRecouvrement, lignes, 'q', (v) => (Q = v)], occupation: [vueOccupation, lignesBureaux, 'oq', (v) => (OCC_Q = v)], clients: [vueClients, lignesClients, 'cq', (v) => (CLI_Q = v)], revalo: [vueRevalo, lignesRevaloTable, 'rq', (v) => (RV_Q = v)], plan: [vuePlan, null, 'pq', (v) => { PLAN_Q = v; surlignerPlan(); }] };
   const [vue, remplir, idq, poser] = vues[ONGLET] || vues.recouvrement;
+  document.body.classList.toggle('large', vue === vueRecouvrement);
   m.innerHTML = vue();
   const q = $('#' + idq);
   if (q) { q.addEventListener('input', (e) => { poser(e.target.value); remplir?.(); }); if (curseur !== null && actif === idq) { q.focus(); q.setSelectionRange(curseur, curseur); } }
@@ -285,7 +288,7 @@ function vueRecouvrement() {
     ${choix('TRI', TRI, [['retard', 'Trier par retard'], ['montant', 'Trier par montant'], ['relances', 'Trier par relances']])}
     <span class="compte-res" id="rec-compte"></span></div>
     <div class="selbar" id="rel-sel">${RU.barreSel()}</div>
-    <div class="tablewrap"><table class="rec"><thead><tr><th class="c-sel"><input type="checkbox" class="cb" id="rel-tout" onchange="A.selTout(this.checked)" title="Cocher les clients affichés à relancer aujourd'hui (avec un contact, impayé non couvert par un avoir)"></th><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th></tr></thead><tbody id="corps"></tbody></table></div>
+    <div class="tablewrap"><table class="rec"><thead><tr><th class="c-sel"><input type="checkbox" class="cb" id="rel-tout" onchange="A.selTout(this.checked)" title="Cocher les clients affichés à relancer aujourd'hui (avec un contact, impayé non couvert par un avoir)"></th><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th><th class="num">Action</th></tr></thead><tbody id="corps"></tbody></table></div>
     ${partis.length ? `<p class="note">${partis.length} client${partis.length > 1 ? 's' : ''} sans abonnement en cours, non relancé${partis.length > 1 ? 's' : ''} : ${eur0(somme(partis))}${partis.some((c) => c.couverture === 'totale') ? `, dont ${partis.filter((c) => c.couverture === 'totale').length} entièrement couvert(s) par un avoir` : ''}.
       <button class="lienbtn" id="b-partis">${VOIR_PARTIS ? 'masquer' : 'voir la liste'}</button></p>` : ''}
     <p class="note">La relance proposée suit les relances envoyées par l'outil ; les rappels automatiques d'Archie sont indiqués à part.</p>
@@ -307,7 +310,7 @@ function lignes() {
   $('#rec-compte').textContent = nA === actifs.length ? `${actifs.length} clients à relancer` : `${nA} sur ${actifs.length} clients à relancer`;
   VISIBLES = new Set(L.filter((c) => c.group_uuid).map((c) => c.group_uuid));
   $('#corps').innerHTML = L.length ? L.map((c) => ligne(c, R)).join('')
-    : `<tr><td colspan="7" class="empty">${tous.length ? 'Aucun client ne correspond.' : 'Aucune facture en retard.'}</td></tr>`;
+    : `<tr><td colspan="8" class="empty">${tous.length ? 'Aucun client ne correspond.' : 'Aucune facture en retard.'}</td></tr>`;
   const t = $('#rel-tout'); if (t) { const A = RU.aCocher(); t.disabled = !A.length; }
   RU.majSel();
 }
@@ -331,23 +334,27 @@ function proposeeRec(c, R) {
 }
 
 function ligne(c, R) {
-  const classe = c.retard_max >= 60 ? 'max' : c.retard_max >= 30 ? 'fort' : '';
-  const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span> · ${esc(f.site)} · <span class="nw">éch. ${dfr(f.echeance)} · ${eur(f.reste)}</span></div>`).join('')
+  // même ligne que l'écran Relances de l'outil de Patrick (demande de Charles, 04/12/2026) : une facture par ligne,
+  // retard en clair, boutons Relancer / Historique / Exclure dans la colonne Action
+  const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span> · ${esc(f.site)} · éch. ${dfr(f.echeance)} · ${eur(f.reste)}</div>`).join('')
     + (c.factures.length > 6 ? `<div class="sub">+ ${c.factures.length - 6} autre(s)</div>` : '');
   const etiquettes = (c.particulier ? '<span class="tag">Particulier : pas de frais de 40 €</span>' : '')
     + (c.parti ? `<span class="tag gris">${esc(MOTIF_PARTI)} : non relancé</span>` : '')
     + (c.exclu ? `<span class="tag gris">Exclu${c.exclu.motif ? ' : ' + esc(c.exclu.motif) : ''}</span>` : '');
-  // boutons sous la relance proposée : on lit la proposition, puis on relance (mêmes fenêtres que l'outil de Patrick)
-  const actions = c.group_uuid ? `<div class="acts">${!c.exclu && !c.parti ? `<button class="btn sm primary" onclick="A.relanceBox('${c.group_uuid}')">Relancer</button>` : ''}<button class="btn sm" onclick="A.historiqueBox('${c.group_uuid}')">Historique</button></div>` : '';
+  const g = c.group_uuid;
+  const actions = !g ? '' : (!c.exclu && !c.parti ? `<button class="btn sm primary" onclick="A.relanceBox('${g}')">Relancer</button> ` : '')
+    + `<button class="btn sm" onclick="A.historiqueBox('${g}')">Historique</button> `
+    + (c.exclu ? `<button class="btn sm" onclick="A.reintegrer('${g}')">Réintégrer</button>` : `<button class="btn sm danger" onclick="A.exclureBox('${g}')">Exclure</button>`);
   return `<tr class="${c.exclu || c.parti ? 'eteint' : ''}">
     <td class="c-sel">${RU.caseRel(c)}</td>
     <td class="c-client"><div class="client">${esc(c.client)}</div>${etiquettes ? `<div class="tags">${etiquettes}</div>` : ''}${avoirRec(c)}
-      ${c.contacts?.length ? `<div class="sub contact">✉ ${c.contacts.map((e) => `<a href="mailto:${esc(e)}">${esc(e)}</a>`).join(', ')}</div>` : '<div class="sub">aucun contact de facturation dans Archie</div>'}</td>
+      ${c.contacts?.length ? `<div class="sub contact">✉ ${esc(c.contacts.join(', '))}</div>` : '<div class="sub">aucun contact de facturation dans Archie</div>'}</td>
     <td class="c-facs facs">${facs}</td>
-    <td class="num c-montant"><div class="montant">${eur(c.total)}</div></td>
-    <td class="num c-retard"><span class="retard ${classe}">${c.retard_max} j</span></td>
+    <td class="num c-montant"><span class="montant">${eur(c.total)}</span></td>
+    <td class="num c-retard">${c.retard_max} j</td>
     <td class="c-rel">${derniereRec(c, R)}</td>
-    <td class="c-prop">${proposeeRec(c, R)}${actions}</td>
+    <td class="c-prop">${proposeeRec(c, R)}</td>
+    <td class="num c-act">${actions}</td>
   </tr>`;
 }
 

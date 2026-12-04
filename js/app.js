@@ -2,9 +2,9 @@
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
 import { lireReleve } from './releve.js?v=20261127-10';
 import * as E from './engine.js?v=20261130-1';
-import * as RL from './relances.js?v=20261204-3';
-import * as D from './relances-donnees.js?v=20261204-3';
-import { installerRelances } from './relance-ui.js?v=20261204-3';
+import * as RL from './relances.js?v=20261204-4';
+import * as D from './relances-donnees.js?v=20261204-4';
+import { installerRelances } from './relance-ui.js?v=20261204-4';
 
 const C = window.CONFIG || {};
 const XLSX = window.XLSX;
@@ -164,6 +164,7 @@ const RU = installerRelances({
   fermer: () => closeM(), rendre: () => renderBody(),
   occupe: (v) => (v === undefined ? EMAIL_EN_COURS : (EMAIL_EN_COURS = v)),
   apresEnvoi: () => calculerRelances(S.facturesOuvertes.filter((f) => f.state !== 'paid')),
+  apresExclusion: async () => { await calculerRelances(S.facturesOuvertes); render(); },
 });
 const { chargerModeles, barreSel, caseRel, aCocher, selRel } = RU;
 
@@ -311,28 +312,6 @@ function relancesView() {
   }
   return h + `</tbody></table>`;
 }
-function exclureBox(g) {
-  const c = S.relances.clients.find((x) => x.group_uuid === g);
-  $('#modal').innerHTML = `<h3>Ne plus relancer ${esc(c.client)} ?</h3><p>Le client ne recevra aucune relance tant qu'il n'est pas réintégré.</p>
-    <textarea id="motif" rows="2" placeholder="Motif : litige, accord de paiement…"></textarea>
-    <div class="row"><button class="btn" onclick="A.fermer()">Annuler</button><button class="btn danger" id="mok">Exclure</button></div>`;
-  $('#mok').onclick = async () => {
-    const motif = $('#motif').value.trim(); closeM();
-    const { error } = await sb.from('ne_pas_relancer').upsert({ group_uuid: g, client: c.client, motif, par: USER.id, par_email: USER.email, quand: new Date().toISOString() }, { onConflict: 'group_uuid' });
-    if (error) { toast(`Exclusion impossible : ${error.message}`); return; }
-    journal('exclusion relances', { resultat: `${c.client}${motif ? ' : ' + motif : ''}` });
-    await calculerRelances(S.facturesOuvertes); render(); toast('Client exclu des relances');
-  };
-  $('#mbg').classList.add('show');
-}
-async function reintegrer(g) {
-  const c = S.relances.clients.find((x) => x.group_uuid === g);
-  const { error } = await sb.from('ne_pas_relancer').delete().eq('group_uuid', g);
-  if (error) { toast(`Réintégration impossible : ${error.message}`); return; }
-  journal('réintégration relances', { resultat: c?.client || g });
-  await calculerRelances(S.facturesOuvertes); render(); toast('Client réintégré');
-}
-
 // ============================================================================ Excel (adresse protégée par jeton)
 async function sha256hex(t) {
   const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t));
@@ -1642,7 +1621,7 @@ window.A = {
     renderBody();
   },
   triEmails: () => { JE.tri = JE.tri === 'asc' ? 'desc' : 'asc'; renderBody(); },
-  actualiserRelances, exclureBox, reintegrer, revoquer, enregistrerModele, validerModele,
+  actualiserRelances, revoquer, enregistrerModele, validerModele,
   vueRelances: async (v) => {
     S.vueRelances = v; renderBody();
     if (v === 'textes') { try { await chargerModeles(); } catch (e) { toast(`Textes non chargés : ${e.message}`); } renderBody(); }

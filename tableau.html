@@ -23,6 +23,7 @@ a{color:var(--blue);text-decoration:none}
 a:hover{text-decoration:underline}
 [hidden]{display:none!important}
 .wrap{max-width:1200px;margin:0 auto;padding:0 28px}
+body.large .wrap{max-width:1500px} /* Recouvrement : tableau aussi large que celui de l'outil de Patrick, sans barre de défilement */
 
 /* en-tête : marque, onglets, compte */
 header{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.96);backdrop-filter:saturate(1.4) blur(6px);border-bottom:1px solid var(--line)}
@@ -147,10 +148,26 @@ table.rec tr.eteint .retard{background:var(--soft);color:var(--mute)}
 .nv .s{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
 .relance-auj{display:inline-block;font-size:12px;font-weight:600;border-radius:6px;padding:2px 8px;margin-bottom:3px;background:var(--blue-l);color:var(--blue);white-space:nowrap}
 th.c-sel,td.c-sel{width:34px;padding-right:0}
-td.c-prop .acts{display:flex;gap:6px;margin-top:8px}
+/* tableau des relances : même rendu que l'écran Relances de l'outil de Patrick (index.html) */
+table.rec th{font-size:11.5px;letter-spacing:.04em;text-transform:uppercase;padding:10px}
+table.rec td{padding:10px;border-bottom-color:var(--line)}
+table.rec td.facs{line-height:1.5}
+table.rec td.facs div{white-space:nowrap}
+table.rec .ref{font-family:Consolas,"SF Mono",monospace;font-size:12.5px}
+table.rec .montant{font-weight:600}
+table.rec td.c-rel{min-width:140px}
+table.rec td.c-client{min-width:180px}
+table.rec td.c-prop{white-space:normal;min-width:130px}
+table.rec .relance-auj{white-space:normal}
+table.rec td.c-act{white-space:nowrap}
+table.rec .btn.sm{font-size:13px;font-weight:500}
+table.rec .btn.primary,.modal .btn.primary{background:var(--green);border-color:var(--green);color:#fff}
+table.rec .avoir{color:#0F766E;background:#CCFBF1;padding:4px 9px;max-width:420px}
+table.rec .avoir .sub{color:#0F766E;font-size:11.5px}
 .selbar{display:flex;align-items:center;gap:10px;margin:0 0 8px;min-height:30px}
 .btn.sm{padding:4px 10px;font-size:12.5px;font-weight:600}
-.btn.danger{background:var(--red);border-color:var(--red);color:#fff}
+.btn.danger{background:#fff;color:var(--red);border-color:#FCA5A5}
+.btn.danger:hover{background:var(--red-l)}
 a.btn{display:inline-block;text-decoration:none}
 .link{background:none;border:none;padding:0;color:var(--blue);font-size:12.5px}
 .link:hover{text-decoration:underline}
@@ -257,11 +274,11 @@ svg.plan text{pointer-events:none;font-family:inherit}
   table.rec tr{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:10px}
   table.rec td{display:block;border:none;padding:2px 0;min-width:0}
   table.rec td.num{text-align:right}
-  td.c-retard{order:1;text-align:left!important} td.c-montant{order:2} td.c-client{order:3;grid-column:1/-1} td.c-facs{order:4;grid-column:1/-1} td.c-rel{order:5} td.c-prop{order:6;text-align:right}
+  td.c-retard{order:1;text-align:left!important} td.c-montant{order:2} td.c-client{order:3;grid-column:1/-1} td.c-facs{order:4;grid-column:1/-1} td.c-rel{order:5} td.c-prop{order:6;text-align:right} td.c-act{order:7;grid-column:1/-1;text-align:right}
+  table.rec td.facs div{white-space:normal}
   table.rec td.empty{grid-column:1/-1}
   table.rec td.c-prop{white-space:normal} table.rec .niv{white-space:normal}
   table.rec td.c-sel,.selbar{display:none} /* relance groupée : sur ordinateur */
-  table.rec td.c-prop .acts{justify-content:flex-end}
   .modal .kv{grid-template-columns:1fr}
   .etages{grid-template-columns:1fr} .etage.large{grid-column:auto}
   .detail{right:12px;left:12px;bottom:12px;width:auto}
@@ -281,6 +298,6 @@ svg.plan text{pointer-events:none;font-family:inherit}
 
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
-<script type="module" src="js/tableau.js?v=20261204-3"></script>
+<script type="module" src="js/tableau.js?v=20261204-4"></script>
 </body>
 </html>

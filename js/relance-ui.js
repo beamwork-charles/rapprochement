@@ -14,8 +14,9 @@
 //   apresEnvoi()  recalcul de la liste après un envoi réussi
 //   journal?(action, champs)            trace dans le journal de l'outil (facultatif)
 //   visibles?()   clients affichés, pour « tout cocher » (sinon : tous)
+//   apresExclusion?()  recalcul et redessin après « Exclure » / « Réintégrer » (sinon : apresEnvoi puis rendre)
 // Les boutons des fenêtres appellent window.A.* : la page y range les actions renvoyées (actions) et A.fermer.
-import * as RL from './relances.js?v=20261204-3';
+import * as RL from './relances.js?v=20261204-4';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const eur = (v) => (v == null ? '' : Number(v).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €');
@@ -385,10 +386,36 @@ export function installerRelances(ctx) {
     const p = $('#em-voir'); if (p) p.textContent = error ? `Texte illisible : ${error.message}` : data.texte;
   }
 
+  /** « Ne pas relancer » : le client sort des relances jusqu'à sa réintégration (liste partagée par les deux écrans). */
+  const apresExclusion = async () => { if (ctx.apresExclusion) return ctx.apresExclusion(); await apresEnvoi(); renderBody(); };
+  function exclureBox(g) {
+    const c = S().relances?.clients.find((x) => x.group_uuid === g); if (!c) return;
+    $('#modal').innerHTML = `<h3>Ne plus relancer ${esc(c.client)} ?</h3><p>Le client ne recevra aucune relance tant qu'il n'est pas réintégré.</p>
+      <textarea id="motif" rows="2" placeholder="Motif : litige, accord de paiement…"></textarea>
+      <div class="row"><button class="btn" onclick="A.fermer()">Annuler</button><button class="btn danger" id="mok">Exclure</button></div>`;
+    $('#mok').onclick = async () => {
+      const motif = $('#motif').value.trim(); closeM();
+      const u = (await sb().auth.getSession()).data.session?.user;
+      if (!u) { toast('Exclusion impossible : connectez-vous à l\'outil de pointage'); return; }
+      const { error } = await sb().from('ne_pas_relancer').upsert({ group_uuid: g, client: c.client, motif, par: u.id, par_email: u.email, quand: new Date().toISOString() }, { onConflict: 'group_uuid' });
+      if (error) { toast(`Exclusion impossible : ${error.message}`); return; }
+      journal('exclusion relances', { resultat: `${c.client}${motif ? ' : ' + motif : ''}` });
+      await apresExclusion(); toast('Client exclu des relances');
+    };
+    $('#mbg').classList.add('show');
+  }
+  async function reintegrer(g) {
+    const c = S().relances?.clients.find((x) => x.group_uuid === g);
+    const { error } = await sb().from('ne_pas_relancer').delete().eq('group_uuid', g);
+    if (error) { toast(`Réintégration impossible : ${error.message}`); return; }
+    journal('réintégration relances', { resultat: c?.client || g });
+    await apresExclusion(); toast('Client réintégré');
+  }
+
   return {
     chargerModeles, historiqueClient, barreSel, caseRel, aCocher, selRel, majSel, MAX_EMAILS_24H,
     actions: {
-      relanceBox, historiqueBox, relanceMasse, envoyerMasse, voirEmail,
+      relanceBox, historiqueBox, relanceMasse, envoyerMasse, voirEmail, exclureBox, reintegrer,
       selRel: (g, on) => { if (on) selRel().add(g); else selRel().delete(g); majSel(); },
       selTout: (on) => { for (const c of aCocher()) if (on) selRel().add(c.group_uuid); else selRel().delete(c.group_uuid); renderBody(); },
       selAucun: () => { selRel().clear(); renderBody(); },
