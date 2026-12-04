@@ -15,7 +15,7 @@
 //   journal?(action, champs)            trace dans le journal de l'outil (facultatif)
 //   visibles?()   clients affichés, pour « tout cocher » (sinon : tous)
 // Les boutons des fenêtres appellent window.A.* : la page y range les actions renvoyées (actions) et A.fermer.
-import * as RL from './relances.js?v=20261204-2';
+import * as RL from './relances.js?v=20261204-3';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const eur = (v) => (v == null ? '' : Number(v).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €');
@@ -26,7 +26,7 @@ export const adresses = (t) => [...new Set(String(t || '').split(/[\s,;]+/).map(
 export const quandFr = (iso) => { const d = new Date(iso); return `${d.toLocaleDateString('fr-FR')} à ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`; };
 export const jourParis = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(iso));
 const heure = (iso) => new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
-const { relanceProposee, libModele, nomDepuisEmail } = RL;
+const { relanceProposee, libModele, auteurDepuisEmail } = RL;
 const NIV = RL.libNiveau;
 
 export function installerRelances(ctx) {
@@ -64,13 +64,13 @@ export function installerRelances(ctx) {
     if (!c.niveau_atteint && !d) return 'aucune';
     const lib = c.niveau_atteint ? RL.libAtteint(c) : NIV(d.niveau);
     const date = d?.date || c.date_atteint;
-    return `${esc(lib)} le ${dfr(date)}${d && /T/.test(String(d.quand)) ? ` à ${heure(d.quand)}` : ''}${d?.par ? ` par ${esc(nomDepuisEmail(d.par))}` : ''}`;
+    return `${esc(lib)} le ${dfr(date)}${d && /T/.test(String(d.quand)) ? ` à ${heure(d.quand)}` : ''}${d?.par ? ` par ${esc(auteurDepuisEmail(d.par))}` : ''}`;
   }
   function ligneHistorique(h) {
     const statut = h.statut === 'ok' ? (h.type === 'test' ? '<span class="badge b-inconnu">Test</span>' : '<span class="badge b-ok">Envoyé</span>')
       : h.statut === 'erreur' ? '<span class="badge b-partiel">Échec</span>' : h.statut === 'archie' ? '<span class="badge b-archiem">Archie</span>' : '<span class="badge b-inconnu">En cours</span>';
     const quand = /T/.test(String(h.quand)) ? quandFr(h.quand) : dfr(h.quand);
-    return `<tr><td class="date">${quand}</td><td><div>${esc(h.libelle || '')}${h.par ? ` <span class="sub">par ${esc(nomDepuisEmail(h.par))}</span>` : ''}</div>
+    return `<tr><td class="date">${quand}</td><td><div>${esc(h.libelle || '')}${h.par ? ` <span class="sub">par ${esc(auteurDepuisEmail(h.par))}</span>` : ''}</div>
       ${h.a.length || h.email_id ? `<div class="sub">${h.a.length ? `à ${esc(h.a.join(', '))}` : ''}${h.rib ? ' · RIB joint' : ''}${h.repondre ? ` · réponses à ${esc(h.repondre)}` : ''}${h.email_id ? ` · <button class="link" onclick="A.voirEmail(${h.email_id})">voir l'email</button>` : ''}</div>` : ''}</td>
       <td class="num">${statut}</td></tr>`;
   }
@@ -133,7 +133,7 @@ export function installerRelances(ctx) {
         <span>Proposé</span><b>${esc(libModele(p.code))}${p.aRelancer ? '' : ` · normalement pas avant le ${dfr(p.des)}`}</b></div>
       ${ferme ? `<div class="warn">L'envoi des relances aux clients n'est pas encore ouvert : seul « M'envoyer un test » est possible pour l'instant.</div>` : ''}
       ${c.couverture ? `<div class="warn">Un avoir disponible ${c.couverture === 'totale' ? 'couvre tout l\'impayé' : 'couvre une partie de l\'impayé'} : imputez-le dans Archie avant de relancer.</div>` : ''}
-      ${dejaAujourdhui ? `<div class="warn">Ce client a déjà été relancé aujourd'hui${deja.par ? ` par ${esc(nomDepuisEmail(deja.par))}` : ''} à ${heure(deja.quand)}. <label class="check" style="margin-top:6px"><input type="checkbox" id="rl-renvoi"> Envoyer quand même</label></div>` : ''}
+      ${dejaAujourdhui ? `<div class="warn">Ce client a déjà été relancé aujourd'hui${deja.par ? ` par ${esc(auteurDepuisEmail(deja.par))}` : ''} à ${heure(deja.quand)}. <label class="check" style="margin-top:6px"><input type="checkbox" id="rl-renvoi"> Envoyer quand même</label></div>` : ''}
       <div class="emailform">
         <label for="rl-modele">Modèle</label><select class="t" id="rl-modele">${codes.map((k) => `<option value="${k}" ${k === d.code ? 'selected' : ''}>${esc(libModele(k))}${k === p.code ? ' (proposé)' : ''}</option>`).join('')}</select>
         <label for="rl-a">À</label><input class="t" id="rl-a" value="${esc(d.a)}" placeholder="adresse@client.fr" autocomplete="off">
@@ -241,7 +241,7 @@ export function installerRelances(ctx) {
       const p = relanceProposee(c, auj);
       const H = hist.filter((h) => h.group_uuid === c.group_uuid);
       const motif = !c.contacts?.length ? 'aucun contact de facturation dans Archie'
-        : H.some((h) => jourParis(h.quand) === auj) ? (() => { const h = H.filter((x) => jourParis(x.quand) === auj).pop(); return `déjà relancé aujourd'hui${h.par_email ? ` par ${nomDepuisEmail(h.par_email)}` : ''} à ${heure(h.quand)}`; })()
+        : H.some((h) => jourParis(h.quand) === auj) ? (() => { const h = H.filter((x) => jourParis(x.quand) === auj).pop(); return `déjà relancé aujourd'hui${h.par_email ? ` par ${auteurDepuisEmail(h.par_email)}` : ''} à ${heure(h.quand)}`; })()
           : c.couverture === 'totale' ? 'un avoir couvre tout l\'impayé : à imputer dans Archie' : null;
       const attention = c.couverture === 'partielle' ? 'un avoir couvre une partie de l\'impayé' : !p.aRelancer ? `normalement pas avant le ${dfr(p.des)}` : null;
       return { c, code: p.code, propose: p.code, H: H.map((h) => ({ niveau: h.niveau, date: jourParis(h.quand) })), motif, attention, coche: !motif, etat: null, msg: '' };

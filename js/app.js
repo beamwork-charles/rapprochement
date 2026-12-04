@@ -2,9 +2,9 @@
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
 import { lireReleve } from './releve.js?v=20261127-10';
 import * as E from './engine.js?v=20261130-1';
-import * as RL from './relances.js?v=20261204-2';
-import * as D from './relances-donnees.js?v=20261204-2';
-import { installerRelances } from './relance-ui.js?v=20261204-2';
+import * as RL from './relances.js?v=20261204-3';
+import * as D from './relances-donnees.js?v=20261204-3';
+import { installerRelances } from './relance-ui.js?v=20261204-3';
 
 const C = window.CONFIG || {};
 const XLSX = window.XLSX;

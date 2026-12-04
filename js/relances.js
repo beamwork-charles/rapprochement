@@ -268,7 +268,7 @@ export const libAtteint = (c) => (c.niveau_atteint === 4 && c.particulier ? libM
 /** Rappels automatiques envoyés par Archie pour les factures en retard du client : jours distincts, du plus ancien au plus récent. */
 export const rappelsArchie = (c) => [...new Set(c.factures.flatMap((f) => f.rappels_archie || []))].sort();
 /** Prénom (et nom) tirés d'une adresse : jean-pierre.dupont@… → « Jean-Pierre Dupont », charles@… → « Charles ». */
-export function nomDepuisEmail(email) {
+export function auteurDepuisEmail(email) {
   return String(email || '').split('@')[0].split(/[._]+/).filter(Boolean)
     .map((m) => m.split('-').map((x) => x.charAt(0).toUpperCase() + x.slice(1).toLowerCase()).join('-')).join(' ').slice(0, 40);
 }
@@ -284,7 +284,7 @@ export function derniereRelanceHtml(c, aujourdhui) {
   const archie = A.length ? `<div class="sub" title="Rappels automatiques envoyés par Archie">${A.length} rappel${A.length > 1 ? 's' : ''} Archie · dernier le ${jjmmaaaa(A[A.length - 1])}</div>` : '';
   const d = c.derniere;
   if (!d) return `<span class="sub">aucune relance de l'outil</span>${archie}`;
-  const qui = d.par ? nomDepuisEmail(d.par) : '', h = heureParis(d.quand);
+  const qui = d.par ? auteurDepuisEmail(d.par) : '', h = heureParis(d.quand);
   const lib = c.niveau_atteint ? libAtteint(c) : libNiveau(d.niveau);
   const auj = d.date === aujourdhui ? `<span class="relance-auj">Relancé aujourd'hui${qui ? ` par ${echapper(qui)}` : ''}</span>` : '';
   return `${auj}<div>${echapper(lib)}</div><div class="sub">le ${jjmmaaaa(d.date)}${h ? ` à ${h}` : ''}${qui ? ` · par ${echapper(qui)}` : ''}</div>${archie}`;
