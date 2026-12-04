@@ -141,7 +141,8 @@ export const dateNiveau5 = (echeance) => ajouterOuvres(ajouterJours(echeance, DE
  * le niveau suit la facture en retard la plus ancienne et chaque email regroupe toutes ses factures en retard.
  * @param factures   factures Archie (ref, uuid, space, site, client, group_uuid, state, reste, echeance, type,
  *                   et pour le suivi : manager, manager_email, contacts, rappels_archie)
- * @param envoyees   relances déjà faites : [{ group_uuid, niveau, date, factures: [uuid] }]
+ * @param envoyees   relances déjà faites : [{ group_uuid, niveau, date, factures: [uuid], quand?, par? }]
+ *                   (quand : horodatage ISO, par : adresse de la personne qui a relancé ; pour « Dernière relance »)
  * @param exclus     { group_uuid: { motif } } (liste « ne pas relancer »)
  * @param avoirs     avoirs Archie encore disponibles : [{ uuid, ref, space, site, group_uuid, client, reste, date, origine }]
  * @param partis     group_uuid des clients sans abonnement en cours ou à venir dans Archie (Set), ou null si inconnu :
@@ -221,7 +222,14 @@ export function calendrier(factures, envoyees, exclus, maintenant = new Date(), 
     c.couverture = c.avoirs_imputables >= c.total - 0.01 && c.total > 0 ? 'totale' : c.avoirs_imputables > 0.005 ? 'partielle' : null;
     const uuids = new Set(c.factures.map((f) => f.uuid));
     const jours = new Set(c.factures.flatMap((f) => f.rappels_archie || []));
-    for (const r of envoyees) if ((r.factures || []).some((u) => uuids.has(u))) jours.add(r.date);
+    // dernière relance de l'outil pour ce client, avec son auteur : visible par tous, pour ne pas relancer deux fois
+    c.derniere = null;
+    for (const r of envoyees) {
+      if (!(r.factures || []).some((u) => uuids.has(u)) && !(c.group_uuid && r.group_uuid === c.group_uuid)) continue;
+      if ((r.factures || []).some((u) => uuids.has(u))) jours.add(r.date);
+      const q = r.quand || r.date;
+      if (!c.derniere || q > c.derniere.quand) c.derniere = { quand: q, date: r.date, niveau: r.niveau, par: r.par || null };
+    }
     c.relances = [...jours].sort();
     c.exclu = c.group_uuid ? exclus[c.group_uuid] || null : null;
     c.parti = Boolean(partis && c.group_uuid && partis.has(c.group_uuid));
@@ -259,3 +267,25 @@ export const libModele = (code) => (code === 'ultime' ? 'Ultime relance' : code 
 export const libAtteint = (c) => (c.niveau_atteint === 4 && c.particulier ? libModele('niveau4_particulier') : libNiveau(c.niveau_atteint));
 /** Rappels automatiques envoyés par Archie pour les factures en retard du client : jours distincts, du plus ancien au plus récent. */
 export const rappelsArchie = (c) => [...new Set(c.factures.flatMap((f) => f.rappels_archie || []))].sort();
+/** Prénom (et nom) tirés d'une adresse : jean-pierre.dupont@… → « Jean-Pierre Dupont », charles@… → « Charles ». */
+export function nomDepuisEmail(email) {
+  return String(email || '').split('@')[0].split(/[._]+/).filter(Boolean)
+    .map((m) => m.split('-').map((x) => x.charAt(0).toUpperCase() + x.slice(1).toLowerCase()).join('-')).join(' ').slice(0, 40);
+}
+const echapper = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+const jjmmaaaa = (d) => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : '');
+const heureParis = (q) => (/T/.test(String(q)) ? new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' }).format(new Date(q)) : '');
+/**
+ * Colonne « Dernière relance », identique dans l'outil de Patrick et le Recouvrement du tableau de bord : la dernière relance
+ * de l'outil (niveau, jour, heure, qui l'a envoyée), bien visible si c'était aujourd'hui, puis les rappels automatiques d'Archie.
+ */
+export function derniereRelanceHtml(c, aujourdhui) {
+  const A = rappelsArchie(c);
+  const archie = A.length ? `<div class="sub" title="Rappels automatiques envoyés par Archie">${A.length} rappel${A.length > 1 ? 's' : ''} Archie · dernier le ${jjmmaaaa(A[A.length - 1])}</div>` : '';
+  const d = c.derniere;
+  if (!d) return `<span class="sub">aucune relance de l'outil</span>${archie}`;
+  const qui = d.par ? nomDepuisEmail(d.par) : '', h = heureParis(d.quand);
+  const lib = c.niveau_atteint ? libAtteint(c) : libNiveau(d.niveau);
+  const auj = d.date === aujourdhui ? `<span class="relance-auj">Relancé aujourd'hui${qui ? ` par ${echapper(qui)}` : ''}</span>` : '';
+  return `${auj}<div>${echapper(lib)}</div><div class="sub">le ${jjmmaaaa(d.date)}${h ? ` à ${h}` : ''}${qui ? ` · par ${echapper(qui)}` : ''}</div>${archie}`;
+}

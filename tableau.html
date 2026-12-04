@@ -90,7 +90,9 @@ th{text-align:left;font-size:12px;font-weight:600;color:var(--mute);padding:8px 
 td{padding:11px 10px;border-bottom:1px solid var(--line2);vertical-align:top}
 tbody tr:hover td{background:#FCFCFD}
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-td.c-retard,td.c-rel{white-space:nowrap}
+td.c-retard{white-space:nowrap}
+td.c-rel{min-width:170px}
+td.c-client{min-width:210px}
 .sub{color:var(--mute);font-size:12.5px}
 .faible{color:var(--faint)}
 .neg{color:var(--red)} .pos{color:var(--green)}
@@ -143,6 +145,50 @@ table.rec tr.eteint .retard{background:var(--soft);color:var(--mute)}
 .nv .l{font-size:12px;color:var(--mute);line-height:1.35}
 .nv .v{font-weight:600;font-size:14px;margin-top:2px;font-variant-numeric:tabular-nums}
 .nv .s{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+.relance-auj{display:inline-block;font-size:12px;font-weight:600;border-radius:6px;padding:2px 8px;margin-bottom:3px;background:var(--blue-l);color:var(--blue);white-space:nowrap}
+th.c-sel,td.c-sel{width:34px;padding-right:0}
+td.c-prop .acts{display:flex;gap:6px;margin-top:8px}
+.selbar{display:flex;align-items:center;gap:10px;margin:0 0 8px;min-height:30px}
+.btn.sm{padding:4px 10px;font-size:12.5px;font-weight:600}
+.btn.danger{background:var(--red);border-color:var(--red);color:#fff}
+a.btn{display:inline-block;text-decoration:none}
+.link{background:none;border:none;padding:0;color:var(--blue);font-size:12.5px}
+.link:hover{text-decoration:underline}
+.cb{appearance:none;-webkit-appearance:none;width:18px;height:18px;border:1.5px solid #9CA3AF;border-radius:5px;background:#fff;cursor:pointer;vertical-align:middle;margin:0}
+.cb:checked{background:var(--ink);border-color:var(--ink);background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='20 6 9 17 4 12'/%3E%3C/svg%3E");background-size:13px;background-position:center;background-repeat:no-repeat}
+.cb:disabled{opacity:.4;cursor:default}
+
+/* fenêtres de relance (mêmes fenêtres que l'outil de Patrick : relance-ui.js) */
+.modal-bg{position:fixed;inset:0;background:rgba(17,24,39,.35);display:none;align-items:center;justify-content:center;z-index:50}
+.modal-bg.show{display:flex}
+.modal{background:#fff;border-radius:14px;width:520px;max-width:92vw;max-height:94vh;overflow:auto;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,.2)}
+.modal.large{width:780px}
+.modal.masse{width:940px}
+.modal h3{margin:0 0 8px;font-size:18px;letter-spacing:-.01em}
+.modal p{color:var(--ink2);margin:6px 0}
+.modal .row{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:20px}
+.modal .spacer{flex:1}
+.modal textarea{width:100%;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit;margin-top:0;resize:vertical;font-size:13.5px;line-height:1.5}
+.modal .kv{display:grid;grid-template-columns:150px 1fr;gap:4px 12px;margin:12px 0;font-size:13.5px}
+.modal .kv span{color:var(--mute)}
+.modal table td{white-space:normal}
+.modal td.date{white-space:nowrap;color:var(--ink2)}
+.strong{font-weight:600}
+.warn{background:#FEF9C3;border:1px solid #FDE68A;color:#713F12;border-radius:10px;padding:10px 14px;font-size:13px;margin:10px 0}
+.errmsg{font-size:12.5px;color:var(--red);margin-top:4px}
+.badge{display:inline-block;border-radius:6px;padding:2px 8px;font-size:12px;font-weight:600;white-space:nowrap}
+.b-ok{background:var(--green-l);color:var(--green)} .b-partiel{background:var(--red-l);color:var(--red)}
+.b-inconnu,.b-archiem{background:var(--line2);color:var(--ink2)}
+.emailform label{display:block;font-size:12.5px;font-weight:600;color:var(--ink2);margin:12px 0 4px}
+.emailform label.check{display:flex;gap:8px;align-items:center;font-weight:400;font-size:13px}
+.emailform input.t,.emailform select.t{width:100%;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fff}
+.masse-liste{max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:10px;margin:8px 0 12px}
+.masse-liste th{position:sticky;top:0;background:#fff;z-index:1}
+.masse-liste select.search{background-image:none}
+tr.err td{background:#FFF7F7}
+pre.mailtexte{white-space:pre-wrap;font:13.5px/1.5 "Segoe UI",system-ui,Arial,sans-serif;background:var(--soft);border:1px solid var(--line);border-radius:8px;padding:12px 14px;max-height:52vh;overflow:auto;margin:10px 0 0}
+.toast{position:fixed;top:70px;right:28px;background:var(--ink);color:#fff;border-radius:10px;padding:10px 16px;font-size:13.5px;opacity:0;transform:translateY(-8px);transition:all .2s;z-index:60;max-width:80vw;pointer-events:none}
+.toast.show{opacity:1;transform:none}
 
 /* clients */
 .lien{background:none;border:none;padding:0;text-align:left;color:var(--ink);font-weight:600}
@@ -214,6 +260,9 @@ svg.plan text{pointer-events:none;font-family:inherit}
   td.c-retard{order:1;text-align:left!important} td.c-montant{order:2} td.c-client{order:3;grid-column:1/-1} td.c-facs{order:4;grid-column:1/-1} td.c-rel{order:5} td.c-prop{order:6;text-align:right}
   table.rec td.empty{grid-column:1/-1}
   table.rec td.c-prop{white-space:normal} table.rec .niv{white-space:normal}
+  table.rec td.c-sel,.selbar{display:none} /* relance groupée : sur ordinateur */
+  table.rec td.c-prop .acts{justify-content:flex-end}
+  .modal .kv{grid-template-columns:1fr}
   .etages{grid-template-columns:1fr} .etage.large{grid-column:auto}
   .detail{right:12px;left:12px;bottom:12px;width:auto}
 }
@@ -227,9 +276,11 @@ svg.plan text{pointer-events:none;font-family:inherit}
 </div></header>
 
 <main class="wrap" id="main"><div class="center"><div class="big-spin"></div></div></main>
+<div class="modal-bg" id="mbg"><div class="modal" id="modal"></div></div>
+<div class="toast" id="toast"></div>
 
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
-<script type="module" src="js/tableau.js?v=20261204-1"></script>
+<script type="module" src="js/tableau.js?v=20261204-2"></script>
 </body>
 </html>

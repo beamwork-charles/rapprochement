@@ -1,10 +1,12 @@
-// Tableau de bord The Bureau (Charles, Oscar) : page séparée de l'outil de pointage, lecture seule pour l'instant.
+// Tableau de bord The Bureau (Charles, Oscar) : page séparée de l'outil de pointage. Seul le Recouvrement agit : relances
+// envoyées avec les fenêtres de l'outil de Patrick (relance-ui.js), par un compte autorisé de l'outil uniquement.
 // Accès : mot de passe partagé (vérifié par la fonction « tableau », qui renvoie un jeton de 30 jours gardé dans ce
 // navigateur), ou session d'un compte autorisé de l'outil de pointage (sans mot de passe).
 // Toutes les données passent par la fonction « tableau » ; aucune clé ni donnée dans cette page.
 
 import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261130-3';
-import { relanceProposee, libModele, libNiveau, libAtteint, rappelsArchie, MOTIF_PARTI } from './relances.js?v=20261202-1';
+import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261204-2';
+import { installerRelances } from './relance-ui.js?v=20261204-2';
 
 const C = window.CONFIG || {};
 const $ = (s) => document.querySelector(s);
@@ -42,6 +44,43 @@ let PLANS = null, PLAN_BAT = BAT !== 'tous' ? BAT : 'TB1', PLAN_CHOIX = null, PL
 const CLI_OUVERTS = new Set(); // fiches clients dépliées
 const OCC_PERIME_H = 12; // l'instantané est recalculé à l'ouverture s'il a plus de 12 heures
 const OUVERTS = new Set();
+
+// ---------------------------------------------------------------------------- relances (mêmes fenêtres que l'outil de Patrick)
+// Tout le monde voit la même liste et les mêmes boutons (demande de Charles, 04/12/2026). Envoyer, comme lire l'historique,
+// demande la session d'un compte autorisé de l'outil de pointage : la fonction « relance » refuse tout autre appel.
+let COMPTE = null; // { email } : session de l'outil de pointage ouverte dans ce navigateur
+let VISIBLES = new Set(); // clients affichés (pour « tout cocher »)
+let OCCUPE = false; // un email part : la fenêtre ne se ferme pas
+const RS = { get relances() { return REC?.R || null; } }; // état lu et rangé par les fenêtres de relance
+function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('show'), 3600); }
+function fermerFenetre() {
+  if (OCCUPE) return;
+  $('#mbg').classList.remove('show');
+  const m = $('#modal'); m.className = 'modal'; m.dataset.cle = '';
+}
+/** Après un envoi : la liste relit le calendrier enregistré (recalculé avec la relance qui vient de partir). */
+async function rechargerRecouvrement() {
+  const etat = REC; if (!etat) return;
+  try { const R = await appel('recouvrement'); if (REC === etat) { etat.R = R; etat.erreur = null; } } catch (e) { if (!sessionPerdue(e)) toast(`Liste non rafraîchie : ${e.message}`); }
+}
+const RU = installerRelances({
+  sb: () => sb, etat: () => RS, email: () => COMPTE?.email || '', toast, fermer: fermerFenetre, rendre: () => rendu(),
+  occupe: (v) => (v === undefined ? OCCUPE : (OCCUPE = v)), apresEnvoi: rechargerRecouvrement, visibles: () => VISIBLES,
+});
+/** Sans compte de l'outil de pointage : on explique comment faire au lieu d'ouvrir une fenêtre qui échouerait. */
+function sansCompte() {
+  $('#modal').className = 'modal';
+  $('#modal').innerHTML = `<h3>Connexion nécessaire</h3>
+    <p>Pour relancer un client ou voir son historique, connectez-vous d'abord à l'outil de pointage avec votre compte autorisé, dans ce navigateur. Revenez ensuite sur cette page : les boutons fonctionneront.</p>
+    <div class="row"><button class="btn" onclick="A.fermer()">Fermer</button><a class="btn primary" href="./" target="_blank" rel="noopener">Ouvrir l'outil de pointage</a></div>`;
+  $('#mbg').classList.add('show');
+}
+const avecCompte = (f) => (...a) => (COMPTE ? f(...a) : sansCompte());
+window.A = { ...RU.actions, fermer: fermerFenetre,
+  relanceBox: avecCompte(RU.actions.relanceBox), historiqueBox: avecCompte(RU.actions.historiqueBox), relanceMasse: avecCompte(RU.actions.relanceMasse) };
+async function lireCompte() {
+  try { const { data } = await sb.auth.getSession(); COMPTE = data.session?.user?.email ? { email: data.session.user.email } : null; } catch { COMPTE = null; }
+}
 
 // ---------------------------------------------------------------------------- appels à la fonction « tableau »
 async function appel(quoi, extra = {}) {
@@ -106,6 +145,7 @@ function vueEntree(msg) {
 }
 function entrer(prenom) {
   PRENOM = prenom;
+  if (sb) lireCompte();
   $('#who').textContent = prenom; $('#b-out').hidden = !localStorage.getItem(CLE_JETON);
   rendu();
   demarrerRecouvrement();
@@ -244,7 +284,8 @@ function vueRecouvrement() {
     ${choix('NIV_REC', NIV_F, NIV_REC)}
     ${choix('TRI', TRI, [['retard', 'Trier par retard'], ['montant', 'Trier par montant'], ['relances', 'Trier par relances']])}
     <span class="compte-res" id="rec-compte"></span></div>
-    <div class="tablewrap"><table class="rec"><thead><tr><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th></tr></thead><tbody id="corps"></tbody></table></div>
+    <div class="selbar" id="rel-sel">${RU.barreSel()}</div>
+    <div class="tablewrap"><table class="rec"><thead><tr><th class="c-sel"><input type="checkbox" class="cb" id="rel-tout" onchange="A.selTout(this.checked)" title="Cocher les clients affichés à relancer aujourd'hui (avec un contact, impayé non couvert par un avoir)"></th><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th></tr></thead><tbody id="corps"></tbody></table></div>
     ${partis.length ? `<p class="note">${partis.length} client${partis.length > 1 ? 's' : ''} sans abonnement en cours, non relancé${partis.length > 1 ? 's' : ''} : ${eur0(somme(partis))}${partis.some((c) => c.couverture === 'totale') ? `, dont ${partis.filter((c) => c.couverture === 'totale').length} entièrement couvert(s) par un avoir` : ''}.
       <button class="lienbtn" id="b-partis">${VOIR_PARTIS ? 'masquer' : 'voir la liste'}</button></p>` : ''}
     <p class="note">La relance proposée suit les relances envoyées par l'outil ; les rappels automatiques d'Archie sont indiqués à part.</p>
@@ -264,8 +305,11 @@ function lignes() {
   L.sort((a, b) => rang(a) - rang(b) || cle[TRI](b) - cle[TRI](a) || b.retard_max - a.retard_max);
   const nA = L.filter((c) => !c.exclu && !c.parti).length;
   $('#rec-compte').textContent = nA === actifs.length ? `${actifs.length} clients à relancer` : `${nA} sur ${actifs.length} clients à relancer`;
+  VISIBLES = new Set(L.filter((c) => c.group_uuid).map((c) => c.group_uuid));
   $('#corps').innerHTML = L.length ? L.map((c) => ligne(c, R)).join('')
-    : `<tr><td colspan="6" class="empty">${tous.length ? 'Aucun client ne correspond.' : 'Aucune facture en retard.'}</td></tr>`;
+    : `<tr><td colspan="7" class="empty">${tous.length ? 'Aucun client ne correspond.' : 'Aucune facture en retard.'}</td></tr>`;
+  const t = $('#rel-tout'); if (t) { const A = RU.aCocher(); t.disabled = !A.length; }
+  RU.majSel();
 }
 
 /** Avoirs Archie disponibles : même phrase que l'outil de Patrick (à imputer dans Archie avant de relancer). */
@@ -276,13 +320,8 @@ function avoirRec(c) {
   return `<div class="avoir">Avoir disponible : <b>${eur(c.total_avoirs)}</b> · ${portee}${c.avoirs.map((a) =>
     `<div class="sub">${esc(a.ref || 'sans numéro')}${a.date ? ` du ${dfr(a.date)}` : ''} · ${esc(a.site || '')} · ${eur(a.reste)}</div>`).join('')}</div>`;
 }
-/** Dernière relance : celle de l'outil (niveau et date), puis les rappels automatiques d'Archie. */
-function derniereRec(c) {
-  const A = rappelsArchie(c);
-  const archie = A.length ? `<div class="sub" title="Rappels automatiques envoyés par Archie">${A.length} rappel${A.length > 1 ? 's' : ''} Archie · dernier le ${dfr(A[A.length - 1])}</div>` : '';
-  if (c.niveau_atteint) return `${esc(libAtteint(c))}<div class="sub">le ${dfr(c.date_atteint)}</div>${archie}`;
-  return A.length ? `<span class="sub">aucune relance de l'outil</span>${archie}` : '<span class="sub">aucune relance</span>';
-}
+/** Dernière relance : même affichage que l'outil de Patrick (niveau, jour, heure, qui l'a envoyée, rappels Archie). */
+const derniereRec = (c, R) => derniereRelanceHtml(c, R.aujourdhui);
 /** Relance proposée : la même que l'outil de Patrick ; aucune pour un client exclu ou parti. */
 function proposeeRec(c, R) {
   if (c.parti) return '<span class="sub">aucune (plus d\'abonnement)</span>';
@@ -298,14 +337,17 @@ function ligne(c, R) {
   const etiquettes = (c.particulier ? '<span class="tag">Particulier : pas de frais de 40 €</span>' : '')
     + (c.parti ? `<span class="tag gris">${esc(MOTIF_PARTI)} : non relancé</span>` : '')
     + (c.exclu ? `<span class="tag gris">Exclu${c.exclu.motif ? ' : ' + esc(c.exclu.motif) : ''}</span>` : '');
+  // boutons sous la relance proposée : on lit la proposition, puis on relance (mêmes fenêtres que l'outil de Patrick)
+  const actions = c.group_uuid ? `<div class="acts">${!c.exclu && !c.parti ? `<button class="btn sm primary" onclick="A.relanceBox('${c.group_uuid}')">Relancer</button>` : ''}<button class="btn sm" onclick="A.historiqueBox('${c.group_uuid}')">Historique</button></div>` : '';
   return `<tr class="${c.exclu || c.parti ? 'eteint' : ''}">
+    <td class="c-sel">${RU.caseRel(c)}</td>
     <td class="c-client"><div class="client">${esc(c.client)}</div>${etiquettes ? `<div class="tags">${etiquettes}</div>` : ''}${avoirRec(c)}
       ${c.contacts?.length ? `<div class="sub contact">✉ ${c.contacts.map((e) => `<a href="mailto:${esc(e)}">${esc(e)}</a>`).join(', ')}</div>` : '<div class="sub">aucun contact de facturation dans Archie</div>'}</td>
     <td class="c-facs facs">${facs}</td>
     <td class="num c-montant"><div class="montant">${eur(c.total)}</div></td>
     <td class="num c-retard"><span class="retard ${classe}">${c.retard_max} j</span></td>
-    <td class="c-rel">${derniereRec(c)}</td>
-    <td class="c-prop">${proposeeRec(c, R)}</td>
+    <td class="c-rel">${derniereRec(c, R)}</td>
+    <td class="c-prop">${proposeeRec(c, R)}${actions}</td>
   </tr>`;
 }
 
@@ -337,7 +379,11 @@ document.addEventListener('click', (e) => {
   else if (t.id === 'b-actualiser') actualiser();
   else if (t.id === 'b-occ-actualiser') actualiserOccupation();
 });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && PLAN_CHOIX) { PLAN_CHOIX = null; afficherChoixPlan(); } });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && $('#mbg').classList.contains('show')) { fermerFenetre(); return; }
+  if (e.key === 'Escape' && PLAN_CHOIX) { PLAN_CHOIX = null; afficherChoixPlan(); }
+});
+$('#mbg').addEventListener('click', (e) => { if (e.target.id === 'mbg') fermerFenetre(); });
 document.addEventListener('toggle', (e) => {
   const c = e.target?.dataset?.c; if (c) { if (e.target.open) OUVERTS.add(c); else OUVERTS.delete(c); }
 }, true);
