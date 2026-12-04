@@ -238,7 +238,7 @@ function vueRecouvrement() {
   // factures des clients à relancer, par niveau selon le retard (même tableau que l'outil de Patrick)
   const F = actifs.flatMap((c) => c.factures);
   h += `<div class="niveaux">${[1, 2, 3, 4, 5].map((n) => { const L = F.filter((f) => f.niveau_retard === n); return `<div class="nv${NIV_F === String(n) ? ' on' : ''}" data-niv="${n}"><div class="l">${esc(libNiveau(n))}</div><div class="v">${L.length} facture${L.length > 1 ? 's' : ''}</div><div class="s">${eur0(L.reduce((s, f) => s + Number(f.reste || 0), 0))}</div></div>`; }).join('')}</div>`;
-  h += `<p class="note envoi">Prochain envoi possible : ${R.creneau ? `${dfr(R.creneau)} à 8 h` : '—'}${R.actives ? '' : ' · lecture seule, aucune relance n\'est envoyée'}${R.hors?.factures ? ` · hors périmètre (échues avant le 01/09/2026) : ${R.hors.factures} facture${R.hors.factures > 1 ? 's' : ''}, ${eur0(R.hors.total)}` : ''}.</p>`;
+  h += `<p class="note envoi">Prochain créneau automatique : ${R.creneau ? `${dfr(R.creneau)} à 8 h` : '—'}${R.actives ? '' : ' · envoi automatique désactivé : les relances partent à la main depuis l\'outil de pointage'}${R.hors?.factures ? ` · hors périmètre (échues avant le 01/09/2026) : ${R.hors.factures} facture${R.hors.factures > 1 ? 's' : ''}, ${eur0(R.hors.total)}` : ''}.</p>`;
   h += `<div class="filtres"><input class="search" id="q" placeholder="Client, email, facture…" value="${esc(Q)}">
     ${choix('BAT', BAT, OPT_BATS())}
     ${choix('NIV_REC', NIV_F, NIV_REC)}

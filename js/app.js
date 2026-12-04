@@ -586,9 +586,19 @@ function relancesView() {
   const tot = (L) => L.reduce((s, c) => s + c.total, 0);
   const parRetard = [1, 2, 3, 4, 5].map((n) => { const F = actifs.flatMap((c) => c.factures).filter((f) => f.niveau_retard === n); return [n, F.length, F.reduce((s, f) => s + f.reste, 0)]; });
   const prochains = actifs.filter((c) => c.prochaine_date === R.creneau);
-  let h = `<div class="info"><b>${R.actives ? 'Relances activées' : 'Lecture seule : aucune relance n\'est envoyée.'}</b>
+  // verrou de l'envoi manuel : lu une fois à l'affichage de l'onglet (sinon seulement à l'ouverture de « Relancer »)
+  if (S.relancesManuelles === undefined && !S.verrouLu) {
+    const etat = S; etat.verrouLu = true;
+    sb.from('parametres').select('valeur').eq('cle', 'relances_manuelles_actives').maybeSingle()
+      .then(({ data }) => { etat.relancesManuelles = data?.valeur === true; if (S === etat) renderBody(); }, () => { etat.verrouLu = false; });
+  }
+  const manuel = S.relancesManuelles === undefined ? '<b>Envoi manuel :</b> vérification…'
+    : S.relancesManuelles ? '<b>Envoi manuel ouvert</b> : relancez un client avec « Relancer », ou plusieurs en les cochant.'
+    : '<b>Envoi manuel fermé</b> : seul « M\'envoyer un test » fonctionne.';
+  let h = `<div class="info">${manuel}
+    <b>${R.actives ? 'Envoi automatique activé.' : 'Envoi automatique désactivé'}</b>${R.actives ? '' : ' : rien ne part tout seul.'}
     ${R.pasAvant ? `<b>Aucun envoi avant le ${dfr(R.pasAvant)}</b> (verrou demandé par Charles).` : ''}
-    Dernier relevé déposé le ${R.dernierReleve ? dfr(R.dernierReleve) : '—'}${R.suspendues ? ' — <b>plus de 2 jours ouvrés : les envois seraient suspendus</b>' : ''}.
+    Dernier relevé déposé le ${R.dernierReleve ? dfr(R.dernierReleve) : '—'}${R.suspendues ? ' — <b>plus de 2 jours ouvrés : l\'envoi automatique serait suspendu</b>' : ''}.
     Calcul du ${R.calcule_le.toLocaleDateString('fr-FR')} à ${R.calcule_le.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}.
     <button class="btn sm" id="b-act-rel" style="margin-left:8px" onclick="A.actualiserRelances()" ${S.relancesEnCours || S.archieEnCours ? 'disabled' : ''}>${S.relancesEnCours ? esc(S.relancesProgression || "Lecture d'Archie…") : S.archieEnCours ? 'Mise à jour en cours…' : 'Actualiser'}</button>
     <button class="btn sm" onclick="A.vueRelances('textes')">Textes des relances</button></div>
@@ -598,7 +608,7 @@ function relancesView() {
       ${partis.length ? `<span>Plus d'abonnement en cours (non relancés)</span><b>${partis.length} · ${eur(tot(partis))} dont ${partis.filter((c) => c.couverture === 'totale').length} entièrement couverts par un avoir
         <button class="link" onclick="A.voirPartis()">${S.voirPartis ? 'masquer' : 'voir la liste'}</button></b>` : ''}
       ${(() => { const A = actifs.filter((c) => c.avoirs?.length); return A.length ? `<span>Clients ayant un avoir disponible</span><b>${A.length} · ${eur(A.reduce((s, c) => s + c.total_avoirs, 0))} d'avoirs · ${A.filter((c) => c.couverture === 'totale').length} dont l'impayé est entièrement couvert</b>` : ''; })()}
-      <span>Prochain envoi possible</span><b>${dfr(R.creneau)} à 8 h · ${prochains.length} client(s)</b>
+      <span>Prochain créneau automatique</span><b>${dfr(R.creneau)} à 8 h · ${prochains.length} client(s)</b>
       ${parRetard.map(([n, k, m]) => `<span>Selon le retard : ${NIV(n)}</span><b>${k} facture(s) · ${eur(m)}</b>`).join('')}
       <span>Hors périmètre (échues avant le ${dfr(RL.DEBUT_PERIMETRE)})</span><b>${R.hors.factures} facture(s) · ${eur(R.hors.total)}</b>
       ${R.hors.sansEcheance ? `<span>Sans date d'échéance dans Archie (jamais relancées)</span><b>${R.hors.sansEcheance} facture(s) · ${eur(R.hors.totalSansEcheance)}</b>` : ''}
@@ -1143,7 +1153,7 @@ function render() {
     ${tile('verif', 'À vérifier', verifTodo.length + orphTodo.length + (S.avances || []).length, verifTodo.reduce((x, l) => x + l.credit, 0), 'Une décision est nécessaire')}
     ${tile('cote', 'Mis de côté', sums.cote.n, sums.cote.a, 'Carte, titres-resto, interne, refusés')}
     ${tile('deja', 'Déjà pointé', sums.deja.n, sums.deja.a, 'Pointé avant cette passe')}
-    ${tile('relances', 'Relances', S.relances ? S.relances.clients.filter((c) => !c.exclu && !c.parti).length : '—', S.relances ? S.relances.clients.filter((c) => !c.exclu && !c.parti).reduce((s, c) => s + c.total, 0) : 0, 'Clients en retard (lecture seule)')}
+    ${tile('relances', 'Relances', S.relances ? S.relances.clients.filter((c) => !c.exclu && !c.parti).length : '—', S.relances ? S.relances.clients.filter((c) => !c.exclu && !c.parti).reduce((s, c) => s + c.total, 0) : 0, 'Clients en retard')}
   </div>
   <div class="ctl ${okCtl ? 'ok' : 'ko'}">Contrôle : ${S.lines.length} encaissements · ${eur(tot)} · <b>${okCtl ? 'tous répartis dans les 4 onglets ✓' : 'écart ' + eur(tot - totTabs)}</b></div>`;
   h += `<div class="tools"><input class="search" id="q" placeholder="Rechercher un client, une facture, un montant…" value="${esc(Q)}">
