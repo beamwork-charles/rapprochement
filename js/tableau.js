@@ -1,12 +1,12 @@
 // Tableau de bord The Bureau (Charles, Oscar) : page séparée de l'outil de pointage. Seul le Recouvrement agit : relances
-// envoyées avec les fenêtres de l'outil de Patrick (relance-ui.js), par un compte autorisé de l'outil uniquement.
+// envoyées avec les fenêtres de l'outil de Patrick (relance-ui.js), avec le mot de passe seul (relais serveur) ou un compte.
 // Accès : mot de passe partagé (vérifié par la fonction « tableau », qui renvoie un jeton de 30 jours gardé dans ce
 // navigateur), ou session d'un compte autorisé de l'outil de pointage (sans mot de passe).
 // Toutes les données passent par la fonction « tableau » ; aucune clé ni donnée dans cette page.
 
 import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261130-3';
-import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261204-5';
-import { installerRelances } from './relance-ui.js?v=20261204-5';
+import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261207-1';
+import { installerRelances } from './relance-ui.js?v=20261207-1';
 
 const C = window.CONFIG || {};
 const $ = (s) => document.querySelector(s);
@@ -46,15 +46,38 @@ const OCC_PERIME_H = 12; // l'instantané est recalculé à l'ouverture s'il a p
 const OUVERTS = new Set();
 
 // ---------------------------------------------------------------------------- relances (mêmes fenêtres que l'outil de Patrick)
-// Tout le monde voit la même liste et les mêmes boutons (demande de Charles, 04/12/2026). Envoyer, comme lire l'historique,
-// demande la session d'un compte autorisé de l'outil de pointage : la fonction « relance » refuse tout autre appel.
+// Tout le monde voit la même liste et les mêmes boutons (demande de Charles, 04/12/2026). Avec un compte autorisé de l'outil
+// ouvert dans ce navigateur, les fenêtres lisent et écrivent directement ; sinon (mot de passe du tableau de bord seul, cas
+// d'Oscar : demande de Charles du 07/12/2026), tout passe par la fonction « tableau » (actions rel_*), qui vérifie la session
+// du tableau de bord puis relaie l'envoi à la fonction « relance » (contacts de facturation Archie seulement).
 let COMPTE = null; // { email } : session de l'outil de pointage ouverte dans ce navigateur
+const CLE_ADRESSE = 'tb_adresse'; // adresse « Réponses à » retenue après un envoi réussi (relais)
+const adresseRetenue = () => { try { return localStorage.getItem(CLE_ADRESSE) || ''; } catch { return ''; } };
+/** Appel relayé : une session du tableau de bord terminée renvoie à l'écran du mot de passe. */
+const relai = (quoi, extra) => appel(quoi, extra).catch((e) => { if (e.statut === 401) { fermerFenetre(true); sessionPerdue(e); } throw e; });
+const RELAIS = {
+  historique: (g) => relai('rel_historique', { group_uuid: g }),
+  historiqueMasse: async (groupes) => (await relai('rel_historique_masse', { groupes })).relances,
+  contexte: () => relai('rel_contexte'),
+  emailTexte: async (id) => (await relai('rel_email', { id })).texte,
+  async envoyer(corps) {
+    const r = await appelBrut('rel_envoyer', { corps });
+    if (r.statut === 401) { fermerFenetre(true); sessionPerdue({ statut: 401, message: r.j?.error || 'Session terminée' }); }
+    if (r.statut >= 200 && r.statut < 300) {
+      if (r.j?.email?.statut === 'ok') try { localStorage.setItem(CLE_ADRESSE, corps.repondre_a); } catch { /* stockage indisponible */ }
+      return { data: r.j, statut: r.statut, msg: null };
+    }
+    return { data: r.j, statut: r.statut, msg: r.j?.error || `Erreur ${r.statut}` };
+  },
+  exclure: (g, client, motif) => relai('rel_exclure', { group_uuid: g, client, motif }),
+  reintegrer: (g) => relai('rel_reintegrer', { group_uuid: g }),
+};
 let VISIBLES = new Set(); // clients affichés (pour « tout cocher »)
 let OCCUPE = false; // un email part : la fenêtre ne se ferme pas
 const RS = { get relances() { return REC?.R || null; } }; // état lu et rangé par les fenêtres de relance
 function toast(t) { const e = $('#toast'); e.textContent = t; e.classList.add('show'); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('show'), 3600); }
-function fermerFenetre() {
-  if (OCCUPE) return;
+function fermerFenetre(force = false) {
+  if (OCCUPE && force !== true) return;
   $('#mbg').classList.remove('show');
   const m = $('#modal'); m.className = 'modal'; m.dataset.cle = '';
 }
@@ -64,28 +87,27 @@ async function rechargerRecouvrement() {
   try { const R = await appel('recouvrement'); if (REC === etat) { etat.R = R; etat.erreur = null; } } catch (e) { if (!sessionPerdue(e)) toast(`Liste non rafraîchie : ${e.message}`); }
 }
 const RU = installerRelances({
-  sb: () => sb, etat: () => RS, email: () => COMPTE?.email || '', toast, fermer: fermerFenetre, rendre: () => rendu(),
+  sb: () => sb, etat: () => RS, email: () => COMPTE?.email || adresseRetenue(), toast, fermer: () => fermerFenetre(), rendre: () => rendu(),
   occupe: (v) => (v === undefined ? OCCUPE : (OCCUPE = v)), apresEnvoi: rechargerRecouvrement, visibles: () => VISIBLES,
-  journal: (action, champs = {}) => sb.from('journal').insert({ action, releve_id: null, ...champs }).then(({ error }) => { if (error) console.warn('Journal :', error.message); }),
+  api: () => (COMPTE ? null : RELAIS),
+  journal: (action, champs = {}) => (COMPTE
+    ? sb.from('journal').insert({ action, releve_id: null, ...champs }).then(({ error }) => { if (error) console.warn('Journal :', error.message); })
+    : appel('rel_journal', { action, resultat: champs.resultat || '' }).catch((e) => console.warn('Journal :', e.message))),
 });
-/** Sans compte de l'outil de pointage : on explique comment faire au lieu d'ouvrir une fenêtre qui échouerait. */
-function sansCompte() {
-  $('#modal').className = 'modal';
-  $('#modal').innerHTML = `<h3>Connexion nécessaire</h3>
-    <p>Pour relancer ou exclure un client, ou voir son historique, connectez-vous d'abord à l'outil de pointage avec votre compte autorisé, dans ce navigateur. Revenez ensuite sur cette page : les boutons fonctionneront.</p>
-    <div class="row"><button class="btn" onclick="A.fermer()">Fermer</button><a class="btn primary" href="./" target="_blank" rel="noopener">Ouvrir l'outil de pointage</a></div>`;
-  $('#mbg').classList.add('show');
-}
-const avecCompte = (f) => (...a) => (COMPTE ? f(...a) : sansCompte());
-window.A = { ...RU.actions, fermer: fermerFenetre,
-  relanceBox: avecCompte(RU.actions.relanceBox), historiqueBox: avecCompte(RU.actions.historiqueBox), relanceMasse: avecCompte(RU.actions.relanceMasse),
-  exclureBox: avecCompte(RU.actions.exclureBox), reintegrer: avecCompte(RU.actions.reintegrer) };
+window.A = { ...RU.actions, fermer: () => fermerFenetre() };
 async function lireCompte() {
-  try { const { data } = await sb.auth.getSession(); COMPTE = data.session?.user?.email ? { email: data.session.user.email } : null; } catch { COMPTE = null; }
+  // accès direct seulement pour un compte de la liste d'autorisation ; tout autre cas passe par le relais (mot de passe)
+  try {
+    const { data } = await sb.auth.getSession();
+    const email = data.session?.user?.email;
+    const acces = email ? (await sb.rpc('mon_acces')).data : null;
+    COMPTE = email && acces === 'complet' ? { email } : null;
+  } catch { COMPTE = null; }
 }
 
 // ---------------------------------------------------------------------------- appels à la fonction « tableau »
-async function appel(quoi, extra = {}) {
+/** Appel à la fonction « tableau » → { statut, j } (réponse lue telle quelle, erreurs comprises). */
+async function appelBrut(quoi, extra = {}) {
   const headers = { 'Content-Type': 'application/json', apikey: C.SUPABASE_ANON_KEY };
   const corps = { quoi, ...extra };
   const jeton = localStorage.getItem(CLE_JETON);
@@ -95,8 +117,11 @@ async function appel(quoi, extra = {}) {
     if (data.session) headers.Authorization = `Bearer ${data.session.access_token}`;
   }
   const r = await fetch(`${C.SUPABASE_URL}/functions/v1/tableau`, { method: 'POST', headers, body: JSON.stringify(corps) });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(j.error || `Erreur ${r.status}`); e.statut = r.status; throw e; }
+  return { statut: r.status, j: await r.json().catch(() => ({})) };
+}
+async function appel(quoi, extra = {}) {
+  const { statut, j } = await appelBrut(quoi, extra);
+  if (statut < 200 || statut >= 300) { const e = new Error(j.error || `Erreur ${statut}`); e.statut = statut; throw e; }
   return j;
 }
 /** Session terminée ou tableau fermé : retour à l'écran du mot de passe. */
@@ -281,7 +306,7 @@ function vueRecouvrement() {
   // factures des clients à relancer, par niveau selon le retard (même tableau que l'outil de Patrick)
   const F = actifs.flatMap((c) => c.factures);
   h += `<div class="niveaux">${[1, 2, 3, 4, 5].map((n) => { const L = F.filter((f) => f.niveau_retard === n); return `<div class="nv${NIV_F === String(n) ? ' on' : ''}" data-niv="${n}"><div class="l">${esc(libNiveau(n))}</div><div class="v">${L.length} facture${L.length > 1 ? 's' : ''}</div><div class="s">${eur0(L.reduce((s, f) => s + Number(f.reste || 0), 0))}</div></div>`; }).join('')}</div>`;
-  h += `<p class="note envoi">Prochain créneau automatique : ${R.creneau ? `${dfr(R.creneau)} à 8 h` : '—'}${R.actives ? '' : ' · envoi automatique désactivé : les relances partent à la main depuis l\'outil de pointage'}${R.hors?.factures ? ` · hors périmètre (échues avant le 01/09/2026) : ${R.hors.factures} facture${R.hors.factures > 1 ? 's' : ''}, ${eur0(R.hors.total)}` : ''}.</p>`;
+  h += `<p class="note envoi">Prochain créneau automatique : ${R.creneau ? `${dfr(R.creneau)} à 8 h` : '—'}${R.actives ? '' : ' · envoi automatique désactivé : les relances partent à la main (bouton Relancer)'}${R.hors?.factures ? ` · hors périmètre (échues avant le 01/09/2026) : ${R.hors.factures} facture${R.hors.factures > 1 ? 's' : ''}, ${eur0(R.hors.total)}` : ''}.</p>`;
   h += `<div class="filtres"><input class="search" id="q" placeholder="Client, email, facture…" value="${esc(Q)}">
     ${choix('BAT', BAT, OPT_BATS())}
     ${choix('NIV_REC', NIV_F, NIV_REC)}

@@ -1,7 +1,7 @@
 // Fenêtres de relance communes à l'outil de Patrick (app.js) et au Recouvrement du tableau de bord (tableau.js) :
 // « Relancer » (un client), « Historique », « Relance groupée » (clients cochés), « voir l'email », textes des modèles.
 // Demande de Charles du 04/12/2026 : mêmes boutons et mêmes fenêtres dans les deux écrans. Le code vient tel quel de app.js.
-// L'envoi passe toujours par la fonction « relance » (compte autorisé, verrou relances_manuelles_actives, factures relues
+// L'envoi passe toujours par la fonction « relance » (compte autorisé ou relais du tableau de bord, verrou relances_manuelles_actives, factures relues
 // dans Archie juste avant, un envoi par client et par jour sauf confirmation, 100 emails par 24 h).
 //
 // La page fournit (ctx) :
@@ -15,8 +15,11 @@
 //   journal?(action, champs)            trace dans le journal de l'outil (facultatif)
 //   visibles?()   clients affichés, pour « tout cocher » (sinon : tous)
 //   apresExclusion?()  recalcul et redessin après « Exclure » / « Réintégrer » (sinon : apresEnvoi puis rendre)
+//   api?()        accès relayé (tableau de bord ouvert avec le mot de passe, sans compte : demande de Charles du 07/12/2026,
+//                 Oscar autonome) ; null ou absent : lecture et écriture directes avec la session du compte (sb()).
+//                 Mêmes méthodes que « direct » ci-dessous. En relais, test et copie partent à l'adresse « Réponses à ».
 // Les boutons des fenêtres appellent window.A.* : la page y range les actions renvoyées (actions) et A.fermer.
-import * as RL from './relances.js?v=20261204-5';
+import * as RL from './relances.js?v=20261207-1';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const eur = (v) => (v == null ? '' : Number(v).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €');
@@ -40,16 +43,64 @@ export function installerRelances(ctx) {
   window.addEventListener('beforeunload', (e) => { if (S().masse?.enCours) { e.preventDefault(); e.returnValue = ''; } });
   const apresEnvoi = async () => { try { await ctx.apresEnvoi(); } catch (e) { console.warn('Relances non recalculées :', e.message); } };
 
+  /** Lecture et écriture directes, avec la session du compte connecté (outil de Patrick, tableau de bord ouvert avec un compte). */
+  const direct = {
+    async historique(g) {
+      const [em, rel] = await Promise.all([
+        sb().from('emails_envoyes').select('id,cree_le,envoye_le,type,motif,niveau,objet,destinataires,copie,repondre_a,pieces_jointes,par_email,statut,erreur,factures,client,montant,date_virement')
+          .eq('group_uuid', g).order('cree_le', { ascending: false }).limit(100),
+        sb().from('relances').select('id,niveau,quand,statut,par_email,destinataires,email_id,mode').eq('group_uuid', g).order('quand', { ascending: false }).limit(100),
+      ]);
+      if (em.error) throw new Error(em.error.message);
+      return { emails: em.data || [], relances: rel.data || [] };
+    },
+    async historiqueMasse(groupes) {
+      const { data, error } = await sb().from('relances').select('group_uuid,niveau,quand,par_email').in('group_uuid', groupes).eq('statut', 'envoye').order('quand').limit(5000);
+      if (error) throw new Error(error.message);
+      return data || [];
+    },
+    async contexte() {
+      const { data, error } = await sb().from('modeles_relances').select('*').order('ordre');
+      if (error) throw new Error(error.message);
+      const { data: rib } = await sb().from('parametres').select('valeur').eq('cle', 'relances_rib').maybeSingle();
+      const { data: ouvert } = await sb().from('parametres').select('valeur').eq('cle', 'relances_manuelles_actives').maybeSingle();
+      return { modeles: data, rib: rib?.valeur?.actif ? rib.valeur : null, manuelles: ouvert?.valeur === true };
+    },
+    async emailTexte(id) {
+      const { data, error } = await sb().from('emails_envoyes').select('texte').eq('id', id).single();
+      if (error) throw new Error(error.message);
+      return data.texte;
+    },
+    /** → { data, statut, msg } ; msg null si la fonction a répondu sans erreur. */
+    async envoyer(corps) {
+      const r = await sb().functions.invoke('relance', { body: corps });
+      if (!r.error) return { data: r.data, statut: 200, msg: null };
+      const j = await r.error.context?.json?.().catch(() => null);
+      return { data: j, statut: r.error.context?.status || 0, msg: j?.error || r.error.message };
+    },
+    async exclure(g, client, motif) {
+      const u = (await sb().auth.getSession()).data.session?.user;
+      if (!u) throw new Error('connectez-vous à l\'outil de pointage');
+      const { error } = await sb().from('ne_pas_relancer').upsert({ group_uuid: g, client, motif, par: u.id, par_email: u.email, quand: new Date().toISOString() }, { onConflict: 'group_uuid' });
+      if (error) throw new Error(error.message);
+    },
+    async reintegrer(g) {
+      const { error } = await sb().from('ne_pas_relancer').delete().eq('group_uuid', g);
+      if (error) throw new Error(error.message);
+    },
+  };
+  const api = () => ctx.api?.() || direct;
+  const relais = () => Boolean(ctx.api?.());
+  /** Adresse qui reçoit le test et la copie : celle du compte, ou en relais l'adresse « Réponses à ». */
+  const moi = (repondre) => (relais() ? repondre : USER.email);
+  const libCopie = (quoi) => (relais() ? `M'envoyer une copie ${quoi}(à l'adresse « Réponses à »)` : `M'envoyer une copie ${quoi}(${esc(USER.email)})`);
+
   /** Historique d'un client : relances et emails envoyés par l'outil, rappels faits par Archie (du plus récent au plus ancien). */
   async function historiqueClient(c) {
     const out = [];
     if (c.group_uuid) {
-      const [em, rel] = await Promise.all([
-        sb().from('emails_envoyes').select('id,cree_le,envoye_le,type,motif,niveau,objet,destinataires,copie,repondre_a,pieces_jointes,par_email,statut,erreur,factures,client,montant,date_virement')
-          .eq('group_uuid', c.group_uuid).order('cree_le', { ascending: false }).limit(100),
-        sb().from('relances').select('id,niveau,quand,statut,par_email,destinataires,email_id,mode').eq('group_uuid', c.group_uuid).order('quand', { ascending: false }).limit(100),
-      ]);
-      if (em.error) throw new Error(em.error.message);
+      const lu = await api().historique(c.group_uuid);
+      const em = { data: lu.emails }, rel = { data: lu.relances };
       for (const e of em.data || []) {
         if (!(S().emails || []).some((x) => x.id === e.id)) S().emails = [...(S().emails || []), e]; // pour « voir l'email »
         const test = /^Test/.test(e.motif || '');
@@ -140,14 +191,15 @@ export function installerRelances(ctx) {
       <div class="emailform">
         <label for="rl-modele">Modèle</label><select class="t" id="rl-modele">${codes.map((k) => `<option value="${k}" ${k === d.code ? 'selected' : ''}>${esc(libModele(k))}${k === p.code ? ' (proposé)' : ''}</option>`).join('')}</select>
         <label for="rl-a">À</label><input class="t" id="rl-a" value="${esc(d.a)}" placeholder="adresse@client.fr" autocomplete="off">
-        <label for="rl-rep">Réponses à</label><input class="t" id="rl-rep" value="${esc(d.repondre)}" autocomplete="off">
+        <label for="rl-rep">Réponses à</label><input class="t" id="rl-rep" value="${esc(d.repondre)}" placeholder="prenom@thebureau.paris" autocomplete="off">
         <label for="rl-objet">Objet</label><input class="t" id="rl-objet" value="${esc(d.objet)}" maxlength="200">
         <label for="rl-texte">Message</label><textarea id="rl-texte" rows="16">${esc(d.texte)}</textarea>
         <label for="rl-service">Signature</label><input class="t" id="rl-service" list="em-services" value="${esc(d.service)}" maxlength="60">
         <datalist id="em-services">${RL.SERVICES.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
         <label class="check"><input type="checkbox" id="rl-factures" checked> Joindre les factures (PDF Archie : ${c.factures.map((f) => esc(f.ref)).join(', ')})</label>
         ${S().rib ? `<label class="check"><input type="checkbox" id="rl-rib" checked> Joindre le RIB Themis Banque (PDF)</label>` : '<p class="sub">Aucun RIB actif à joindre.</p>'}
-        <label class="check"><input type="checkbox" id="rl-copie"> M'envoyer une copie (${esc(USER.email)})</label>
+        <label class="check"><input type="checkbox" id="rl-copie"> ${libCopie('')}</label>
+        ${relais() ? '<p class="sub">Depuis le tableau de bord, la relance part aux contacts de facturation du client dans Archie ; le test et la copie partent à l\'adresse « Réponses à ».</p>' : ''}
         <p class="sub"><span id="rl-statut">${d.statutModele === 'valide' ? '' : 'Texte par défaut encore en brouillon : relisez-le avant d\'envoyer. '}</span>Expéditeur : The Bureau &lt;comptabilite@notifications.thebureau.paris&gt;.</p>
         <div class="errmsg" id="rl-err"></div>
       </div>
@@ -180,19 +232,19 @@ export function installerRelances(ctx) {
     occupe(true); b.disabled = true; b.textContent = 'Envoi…'; err('');
     let data = null, msg = null;
     try {
-      const r = await sb().functions.invoke('relance', { body: {
+      const r = await api().envoyer({
         quoi: 'envoyer', test, group_uuid: c.group_uuid, client: c.client, modele: d.code,
         factures: c.factures.map((f) => ({ uuid: f.uuid, space: f.space, ref: f.ref, reste: f.reste })),
         destinataires: dest, repondre_a: d.repondre, copie_moi: d.copie, joindre_factures: d.factures, joindre_rib: Boolean(d.rib && S().rib),
         objet: d.objet.trim(), texte: d.texte, service: d.service, confirme_renvoi: d.renvoi,
-      } });
-      if (r.error) { const j = await r.error.context?.json?.().catch(() => null); msg = j?.error || r.error.message; data = j; } else data = r.data;
+      });
+      msg = r.msg; data = r.data;
     } catch (e) { msg = e.message; } finally { occupe(false); }
     if (data?.email) S().emails = [...(S().emails || []).filter((e) => e.id !== data.email.id), data.email];
     if (b.isConnected) { b.disabled = test ? false : !S().relancesManuelles; b.textContent = libelle; }
     if (!msg && data?.email?.statut === 'ok') {
-      journal(test ? 'test de relance' : 'relance envoyée', { resultat: `${c.client} · ${libModele(d.code)} · ${test ? USER.email : dest.join(', ')}` });
-      if (test) { err(''); toast(`Test envoyé à ${USER.email}`); return; }
+      journal(test ? 'test de relance' : 'relance envoyée', { resultat: `${c.client} · ${libModele(d.code)} · ${test ? moi(d.repondre) : dest.join(', ')}` });
+      if (test) { err(''); toast(`Test envoyé à ${moi(d.repondre)}`); return; }
       closeM(); toast(`Relance envoyée à ${dest.join(', ')}`);
       await apresEnvoi();
       renderBody();
@@ -242,9 +294,7 @@ export function installerRelances(ctx) {
     let hist = [];
     try {
       if (!S().modeles) await chargerModeles();
-      const { data, error } = await sb().from('relances').select('group_uuid,niveau,quand,par_email').in('group_uuid', C.map((c) => c.group_uuid)).eq('statut', 'envoye').order('quand').limit(5000);
-      if (error) throw new Error(error.message);
-      hist = data || [];
+      hist = await api().historiqueMasse(C.map((c) => c.group_uuid));
     } catch (e) {
       m.innerHTML = `<h3>Relance groupée</h3><div class="errmsg">${esc(e.message)}</div><div class="row"><button class="btn" onclick="A.fermer()">Fermer</button></div>`;
       return;
@@ -296,12 +346,13 @@ export function installerRelances(ctx) {
         <td class="num strong">${eur(x.c.total)}</td><td>${etat(x)}</td></tr>`).join('')}
       </tbody></table></div>
       <div class="emailform">
-        <label for="rm-rep">Réponses à</label><input class="t" id="rm-rep" value="${esc(o.repondre)}" autocomplete="off" ${bloque ? 'disabled' : ''} oninput="A.masseOpt('repondre',this.value)">
+        <label for="rm-rep">Réponses à</label><input class="t" id="rm-rep" value="${esc(o.repondre)}" placeholder="prenom@thebureau.paris" autocomplete="off" ${bloque ? 'disabled' : ''} oninput="A.masseOpt('repondre',this.value)">
         <label for="rm-service">Signature</label><input class="t" id="rm-service" list="rm-services" value="${esc(o.service)}" maxlength="60" ${bloque ? 'disabled' : ''} oninput="A.masseOpt('service',this.value)">
         <datalist id="rm-services">${RL.SERVICES.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
         <label class="check"><input type="checkbox" ${o.factures ? 'checked' : ''} ${bloque ? 'disabled' : ''} onchange="A.masseOpt('factures',this.checked)"> Joindre les factures de chaque client (PDF Archie)</label>
         ${S().rib ? `<label class="check"><input type="checkbox" ${o.rib ? 'checked' : ''} ${bloque ? 'disabled' : ''} onchange="A.masseOpt('rib',this.checked)"> Joindre le RIB Themis Banque (PDF)</label>` : '<p class="sub">Aucun RIB actif à joindre.</p>'}
-        <label class="check"><input type="checkbox" ${o.copie ? 'checked' : ''} ${bloque ? 'disabled' : ''} onchange="A.masseOpt('copie',this.checked)"> M'envoyer une copie de chaque relance (${esc(USER.email)})</label>
+        <label class="check"><input type="checkbox" ${o.copie ? 'checked' : ''} ${bloque ? 'disabled' : ''} onchange="A.masseOpt('copie',this.checked)"> ${libCopie('de chaque relance ')}</label>
+        ${relais() ? '<p class="sub">Depuis le tableau de bord, chaque relance part aux contacts de facturation du client dans Archie ; le test et les copies partent à l\'adresse « Réponses à ».</p>' : ''}
         <div class="errmsg" id="rm-err">${esc(M.erreur || '')}</div>
       </div>
       <div class="row">${M.fini ? `<span class="sub">${faits} relance${faits > 1 ? 's' : ''} envoyée${faits > 1 ? 's' : ''}${rates ? ` · ${rates} non envoyée${rates > 1 ? 's' : ''}` : ''}</span>` : ''}<span class="spacer"></span>
@@ -325,18 +376,14 @@ export function installerRelances(ctx) {
   async function appelMasse(x, o, test) {
     const c = x.c, t = texteMasse(x, o);
     try {
-      const r = await sb().functions.invoke('relance', { body: {
+      const r = await api().envoyer({
         quoi: 'envoyer', test, group_uuid: c.group_uuid, client: c.client, modele: x.code,
         factures: c.factures.map((f) => ({ uuid: f.uuid, space: f.space, ref: f.ref, reste: f.reste })),
         destinataires: test ? [] : c.contacts, repondre_a: o.repondre, copie_moi: o.copie, joindre_factures: o.factures, joindre_rib: Boolean(o.rib && S().rib),
         objet: t.objet, texte: t.texte, service: o.service, confirme_renvoi: false,
-      } });
-      if (r.error) {
-        const j = await r.error.context?.json?.().catch(() => null);
-        if (j?.email) S().emails = [...(S().emails || []).filter((e) => e.id !== j.email.id), j.email];
-        return { ok: false, statut: r.error.context?.status || 0, msg: j?.error || r.error.message };
-      }
+      });
       if (r.data?.email) S().emails = [...(S().emails || []).filter((e) => e.id !== r.data.email.id), r.data.email];
+      if (r.msg) return { ok: false, statut: r.statut, msg: r.msg };
       return r.data?.email?.statut === 'ok' ? { ok: true } : { ok: false, statut: 0, msg: 'réponse illisible' };
     } catch (e) { return { ok: false, statut: 0, msg: e.message }; }
   }
@@ -356,7 +403,7 @@ export function installerRelances(ctx) {
       M.enCours = true; M.test = true; occupe(true); dessinMasse();
       const r = await appelMasse(x, o, true);
       M.enCours = false; M.test = false; occupe(false);
-      if (r.ok) { journal('test de relance groupée', { resultat: `${x.c.client} · ${libModele(x.code)} · ${USER.email}` }); toast(`Test envoyé à ${USER.email} (${x.c.client})`); }
+      if (r.ok) { journal('test de relance groupée', { resultat: `${x.c.client} · ${libModele(x.code)} · ${moi(o.repondre)}` }); toast(`Test envoyé à ${moi(o.repondre)} (${x.c.client})`); }
       else M.erreur = `Test non envoyé : ${r.msg}`;
       return dessinMasse();
     }
@@ -373,7 +420,7 @@ export function installerRelances(ctx) {
       const r = await appelMasse(x, o, false);
       if (r.ok) { x.etat = 'ok'; selRel().delete(x.c.group_uuid); journal('relance envoyée', { resultat: `${x.c.client} · ${libModele(x.code)} · ${(x.c.contacts || []).join(', ')} (relance groupée)` }); maj(); continue; }
       x.etat = 'erreur'; x.msg = r.msg; maj();
-      if (r.statut === 429 || r.statut === 403) { // limite des 24 h atteinte ou envoi refermé : on s'arrête là
+      if (r.statut === 429 || r.statut === 403 || r.statut === 401) { // limite des 24 h atteinte, envoi refermé ou session terminée : on s'arrête là
         for (const y of choisis) if (!y.etat) { y.etat = 'erreur'; y.msg = 'non envoyée : envoi arrêté (voir plus haut)'; }
         break;
       }
@@ -390,15 +437,9 @@ export function installerRelances(ctx) {
   }
 
   async function chargerModeles() {
-    const { data, error } = await sb().from('modeles_relances').select('*').order('ordre');
-    if (error) throw new Error(error.message);
-    S().modeles = data;
-    // nouveau RIB joint aux relances (parametres.relances_rib) : phrase {rib} et nom de la pièce jointe pour l'aperçu
-    const { data: rib } = await sb().from('parametres').select('valeur').eq('cle', 'relances_rib').maybeSingle();
-    S().rib = rib?.valeur?.actif ? rib.valeur : null;
-    // envoi des relances aux clients : fermé tant que Charles ne l'a pas ouvert (seul le test vers soi-même est possible)
-    const { data: ouvert } = await sb().from('parametres').select('valeur').eq('cle', 'relances_manuelles_actives').maybeSingle();
-    S().relancesManuelles = ouvert?.valeur === true;
+    // modèles ; RIB joint aux relances (parametres.relances_rib) ; envoi aux clients ouvert ou non (relances_manuelles_actives)
+    const k = await api().contexte();
+    S().modeles = k.modeles; S().rib = k.rib; S().relancesManuelles = k.manuelles;
   }
 
   async function voirEmail(id) {
@@ -411,8 +452,8 @@ export function installerRelances(ctx) {
       ${e.statut === 'erreur' ? `<span>Erreur</span><b class="errmsg">${esc(e.erreur || '')}</b>` : ''}</div>
       <pre class="mailtexte" id="em-voir">Chargement…</pre><div class="row"><button class="btn" onclick="A.fermer()">Fermer</button></div>`;
     $('#mbg').classList.add('show');
-    const { data, error } = await sb().from('emails_envoyes').select('texte').eq('id', id).single();
-    const p = $('#em-voir'); if (p) p.textContent = error ? `Texte illisible : ${error.message}` : data.texte;
+    let texte; try { texte = await api().emailTexte(id); } catch (e) { texte = `Texte illisible : ${e.message}`; }
+    const p = $('#em-voir'); if (p) p.textContent = texte;
   }
 
   /** « Ne pas relancer » : le client sort des relances jusqu'à sa réintégration (liste partagée par les deux écrans). */
@@ -425,10 +466,7 @@ export function installerRelances(ctx) {
       <div class="row"><button class="btn" onclick="A.fermer()">Annuler</button><button class="btn danger" id="mok">Exclure</button></div>`;
     $('#mok').onclick = async () => {
       const motif = $('#motif').value.trim(); closeM();
-      const u = (await sb().auth.getSession()).data.session?.user;
-      if (!u) { toast('Exclusion impossible : connectez-vous à l\'outil de pointage'); return; }
-      const { error } = await sb().from('ne_pas_relancer').upsert({ group_uuid: g, client: c.client, motif, par: u.id, par_email: u.email, quand: new Date().toISOString() }, { onConflict: 'group_uuid' });
-      if (error) { toast(`Exclusion impossible : ${error.message}`); return; }
+      try { await api().exclure(g, c.client, motif); } catch (e) { toast(`Exclusion impossible : ${e.message}`); return; }
       journal('exclusion relances', { resultat: `${c.client}${motif ? ' : ' + motif : ''}` });
       await apresExclusion(); toast('Client exclu des relances');
     };
@@ -436,8 +474,7 @@ export function installerRelances(ctx) {
   }
   async function reintegrer(g) {
     const c = S().relances?.clients.find((x) => x.group_uuid === g);
-    const { error } = await sb().from('ne_pas_relancer').delete().eq('group_uuid', g);
-    if (error) { toast(`Réintégration impossible : ${error.message}`); return; }
+    try { await api().reintegrer(g); } catch (e) { toast(`Réintégration impossible : ${e.message}`); return; }
     journal('réintégration relances', { resultat: c?.client || g });
     await apresExclusion(); toast('Client réintégré');
   }
