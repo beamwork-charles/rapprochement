@@ -16,7 +16,7 @@
 //   visibles?()   clients affichés, pour « tout cocher » (sinon : tous)
 //   apresExclusion?()  recalcul et redessin après « Exclure » / « Réintégrer » (sinon : apresEnvoi puis rendre)
 // Les boutons des fenêtres appellent window.A.* : la page y range les actions renvoyées (actions) et A.fermer.
-import * as RL from './relances.js?v=20261204-4';
+import * as RL from './relances.js?v=20261204-5';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const eur = (v) => (v == null ? '' : Number(v).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €');
@@ -35,7 +35,9 @@ export function installerRelances(ctx) {
   const USER = { get email() { return ctx.email(); } };
   const toast = (t) => ctx.toast(t), closeM = () => ctx.fermer(), renderBody = () => ctx.rendre();
   const occupe = (v) => (v === undefined ? Boolean(ctx.occupe()) : ctx.occupe(v));
-  const journal = (a, ch) => (ctx.journal ? ctx.journal(a, ch) : undefined);
+  // le journal ne doit jamais interrompre un envoi (erreur d'écriture : simple avertissement)
+  const journal = (a, ch) => { try { Promise.resolve(ctx.journal?.(a, ch)).catch((e) => console.warn('Journal :', e?.message)); } catch (e) { console.warn('Journal :', e?.message); } };
+  window.addEventListener('beforeunload', (e) => { if (S().masse?.enCours) { e.preventDefault(); e.returnValue = ''; } });
   const apresEnvoi = async () => { try { await ctx.apresEnvoi(); } catch (e) { console.warn('Relances non recalculées :', e.message); } };
 
   /** Historique d'un client : relances et emails envoyés par l'outil, rappels faits par Archie (du plus récent au plus ancien). */
@@ -207,9 +209,18 @@ export function installerRelances(ctx) {
   const relancables = () => (S().relances?.clients || []).filter((c) => c.group_uuid && !c.exclu && !c.parti);
   /** Clients cochés par « tout cocher » : à relancer aujourd'hui, avec un contact, et dont l'impayé n'est pas couvert par un avoir. */
   const aCocher = () => relancables().filter((c) => (!ctx.visibles || ctx.visibles().has(c.group_uuid)) && c.contacts?.length && c.couverture !== 'totale' && relanceProposee(c, S().relances.aujourdhui).aRelancer);
+  /** Avancement de la relance groupée (affiché dans la barre de sélection, fenêtre fermée ou non). */
+  function avancementMasse() {
+    const M = S().masse; if (!M || (!M.enCours && !M.fini) || !M.envoi) return '';
+    const faits = M.L.filter((x) => x.etat === 'ok').length, rates = M.L.filter((x) => x.etat === 'erreur').length, total = M.envoi.length;
+    return M.enCours
+      ? `<span class="masse-av"><span class="spin"></span> Relance groupée en cours : <b>${faits + rates} / ${total}</b>${rates ? ` · ${rates} non envoyée${rates > 1 ? 's' : ''}` : ''}${M.arret ? ' · arrêt demandé' : ''} <button class="link" onclick="A.voirMasse()">voir</button></span>`
+      : `<span class="masse-av fini">Relance groupée terminée : <b>${faits} envoyée${faits > 1 ? 's' : ''}</b>${rates ? ` · ${rates} non envoyée${rates > 1 ? 's' : ''}` : ''} <button class="link" onclick="A.voirMasse()">voir le détail</button></span>`;
+  }
   function barreSel() {
-    const n = selRel().size;
-    return `<span class="sub">${n ? `<b style="color:var(--ink)">${n} client${n > 1 ? 's' : ''} coché${n > 1 ? 's' : ''}</b>` : 'Cochez des clients pour les relancer en une fois'}</span>
+    const n = selRel().size, av = avancementMasse();
+    if (S().masse?.enCours) return av; // une seule relance groupée à la fois
+    return av + `<span class="sub">${n ? `<b style="color:var(--ink)">${n} client${n > 1 ? 's' : ''} coché${n > 1 ? 's' : ''}</b>` : 'Cochez des clients pour les relancer en une fois'}</span>
       <button class="btn sm primary" onclick="A.relanceMasse()" ${n ? '' : 'disabled'}>Relancer la sélection</button>
       ${n ? '<button class="link" onclick="A.selAucun()">Tout décocher</button>' : ''}`;
   }
@@ -221,7 +232,8 @@ export function installerRelances(ctx) {
     ? `<input type="checkbox" class="cb" ${selRel().has(c.group_uuid) ? 'checked' : ''} onchange="A.selRel('${c.group_uuid}',this.checked)" title="Cocher pour la relance groupée">` : '');
 
   async function relanceMasse() {
-    const R = S().relances; if (!R || occupe() || S().masse?.enCours) return;
+    const R = S().relances; if (!R || occupe()) return;
+    if (S().masse?.enCours) return voirMasse();
     const C = relancables().filter((c) => selRel().has(c.group_uuid));
     if (!C.length) return;
     const m = $('#modal'); m.className = 'modal large masse'; m.dataset.cle = 'relance-masse';
@@ -251,6 +263,13 @@ export function installerRelances(ctx) {
     dessinMasse();
   }
 
+  /** Rouvre la fenêtre de la relance groupée (en cours ou terminée). */
+  function voirMasse() {
+    if (!S().masse) return;
+    const m = $('#modal'); m.className = 'modal large masse'; m.dataset.cle = 'relance-masse';
+    $('#mbg').classList.add('show');
+    dessinMasse();
+  }
   function dessinMasse() {
     const M = S().masse, m = $('#modal');
     if (!M || m.dataset.cle !== 'relance-masse' || !$('#mbg').classList.contains('show')) return;
@@ -268,6 +287,7 @@ export function installerRelances(ctx) {
       ${ferme ? `<div class="warn">L'envoi des relances aux clients n'est pas encore ouvert : seul « M'envoyer un test » est possible pour l'instant.</div>` : ''}
       ${brouillons.length ? `<div class="warn">Texte encore en brouillon : ${brouillons.map((k) => esc(libModele(k))).join(', ')}. Relisez-le dans « Textes des relances » avant d'envoyer.</div>` : ''}
       ${choisis.length > MAX_EMAILS_24H ? `<div class="warn">${choisis.length} relances cochées : au plus ${MAX_EMAILS_24H} emails partent sur 24 heures (tous emails confondus). Les suivantes seront refusées : relancez-les demain.</div>` : ''}
+      ${M.enCours && !M.test ? `<div class="info-envoi">Envoi en cours : vous pouvez fermer cette fenêtre et continuer à travailler, les relances partent en arrière-plan (avancement au-dessus de la liste). <b>Ne fermez pas et ne rechargez pas la page</b> avant la fin, sinon les relances restantes ne partiront pas.</div>` : ''}
       <p class="sub">Chaque client reçoit le texte du modèle indiqué, sans retouche, avec ses factures. Juste avant chaque envoi, les factures sont relues dans Archie : une facture payée ou modifiée bloque l'envoi pour ce client. Pour adapter le texte d'un client, relancez-le seul.</p>
       <div class="masse-liste"><table><thead><tr><th style="width:28px"></th><th>Client</th><th>Modèle</th><th class="num">Reste dû</th><th style="width:210px">État</th></tr></thead><tbody>
       ${M.L.map((x, i) => `<tr class="${x.motif ? 'err' : ''}"><td>${x.motif || x.etat === 'ok' ? '' : `<input type="checkbox" class="cb" ${x.coche ? 'checked' : ''} ${bloque ? 'disabled' : ''} onchange="A.masseCoche(${i},this.checked)">`}</td>
@@ -285,7 +305,8 @@ export function installerRelances(ctx) {
         <div class="errmsg" id="rm-err">${esc(M.erreur || '')}</div>
       </div>
       <div class="row">${M.fini ? `<span class="sub">${faits} relance${faits > 1 ? 's' : ''} envoyée${faits > 1 ? 's' : ''}${rates ? ` · ${rates} non envoyée${rates > 1 ? 's' : ''}` : ''}</span>` : ''}<span class="spacer"></span>
-        <button class="btn" onclick="A.fermer()" ${M.enCours ? 'disabled' : ''}>${M.fini ? 'Fermer' : 'Annuler'}</button>
+        ${M.enCours && !M.test ? `<button class="btn" onclick="A.arreterMasse()" ${M.arret ? 'disabled' : ''} title="Les relances déjà parties restent envoyées ; celles qui restent ne partent pas">${M.arret ? 'Arrêt demandé…' : 'Arrêter les envois restants'}</button>` : ''}
+        <button class="btn" onclick="A.fermer()" ${M.enCours && M.test ? 'disabled' : ''}>${M.fini || M.enCours ? 'Fermer' : 'Annuler'}</button>
         ${M.fini ? '' : `<button class="btn" id="rm-test" ${M.enCours || !choisis.length ? 'disabled' : ''} onclick="A.envoyerMasse(true)" title="Le premier client coché, envoyé à vous seul">M'envoyer un test</button>
         <button class="btn ${M.confirmer ? 'danger' : 'primary'}" ${ferme || !choisis.length || M.enCours ? 'disabled' : ''} ${ferme ? 'title="Envoi aux clients pas encore ouvert"' : ''} onclick="A.envoyerMasse(false)">${M.enCours ? 'Envoi en cours…' : M.confirmer ? `Confirmer : envoyer ${choisis.length} relance${choisis.length > 1 ? 's' : ''} aux clients` : `Envoyer ${choisis.length} relance${choisis.length > 1 ? 's' : ''}`}</button>`}</div>`;
   }
@@ -332,29 +353,37 @@ export function installerRelances(ctx) {
     if (trou) { M.erreur = `Le texte de ${trou.c.client} contient encore une variable entre accolades : corrigez le modèle « ${libModele(trou.code)} ».`; return dessinMasse(); }
     if (test) {
       const x = choisis[0];
-      M.enCours = true; occupe(true); dessinMasse();
+      M.enCours = true; M.test = true; occupe(true); dessinMasse();
       const r = await appelMasse(x, o, true);
-      M.enCours = false; occupe(false);
+      M.enCours = false; M.test = false; occupe(false);
       if (r.ok) { journal('test de relance groupée', { resultat: `${x.c.client} · ${libModele(x.code)} · ${USER.email}` }); toast(`Test envoyé à ${USER.email} (${x.c.client})`); }
       else M.erreur = `Test non envoyé : ${r.msg}`;
       return dessinMasse();
     }
     if (!S().relancesManuelles) { M.erreur = 'L\'envoi des relances aux clients n\'est pas encore ouvert.'; return dessinMasse(); }
     if (!M.confirmer) { M.confirmer = true; return dessinMasse(); } // deuxième clic pour confirmer
-    M.confirmer = false; M.enCours = true; occupe(true);
+    // Envoi en arrière-plan (demande de Charles, 04/12/2026) : la fenêtre peut être fermée, l'avancement s'affiche au-dessus
+    // de la liste et la page prévient avant d'être quittée. Une seule relance groupée à la fois.
+    M.confirmer = false; M.enCours = true; M.arret = false; M.envoi = choisis;
+    const maj = () => { try { dessinMasse(); majSel(); } catch (e) { console.warn('Affichage de la relance groupée :', e?.message); } };
+    try {
     for (const x of choisis) {
-      x.etat = 'envoi'; dessinMasse();
+      if (M.arret) { x.etat = 'erreur'; x.msg = 'non envoyée : envoi arrêté à votre demande'; continue; }
+      x.etat = 'envoi'; maj();
       const r = await appelMasse(x, o, false);
-      if (r.ok) { x.etat = 'ok'; selRel().delete(x.c.group_uuid); journal('relance envoyée', { resultat: `${x.c.client} · ${libModele(x.code)} · ${(x.c.contacts || []).join(', ')} (relance groupée)` }); continue; }
-      x.etat = 'erreur'; x.msg = r.msg;
+      if (r.ok) { x.etat = 'ok'; selRel().delete(x.c.group_uuid); journal('relance envoyée', { resultat: `${x.c.client} · ${libModele(x.code)} · ${(x.c.contacts || []).join(', ')} (relance groupée)` }); maj(); continue; }
+      x.etat = 'erreur'; x.msg = r.msg; maj();
       if (r.statut === 429 || r.statut === 403) { // limite des 24 h atteinte ou envoi refermé : on s'arrête là
         for (const y of choisis) if (!y.etat) { y.etat = 'erreur'; y.msg = 'non envoyée : envoi arrêté (voir plus haut)'; }
         break;
       }
     }
-    M.enCours = false; M.fini = true; occupe(false);
-    const n = M.L.filter((x) => x.etat === 'ok').length;
-    if (n) toast(`${n} relance${n > 1 ? 's' : ''} envoyée${n > 1 ? 's' : ''}`);
+    } catch (e) { // incident imprévu dans la page : on arrête proprement, rien ne reste « en cours »
+      for (const y of choisis) if (!y.etat || y.etat === 'envoi') { y.etat = 'erreur'; y.msg = `non envoyée : incident dans la page (${e?.message || e}), vérifiez l'historique du client`; }
+    }
+    M.enCours = false; M.fini = true;
+    const n = M.L.filter((x) => x.etat === 'ok').length, k = M.L.filter((x) => x.etat === 'erreur').length;
+    toast(`Relance groupée terminée : ${n} envoyée${n > 1 ? 's' : ''}${k ? ` · ${k} non envoyée${k > 1 ? 's' : ''}` : ''}`);
     dessinMasse();
     if (n) await apresEnvoi();
     renderBody();
@@ -390,6 +419,7 @@ export function installerRelances(ctx) {
   const apresExclusion = async () => { if (ctx.apresExclusion) return ctx.apresExclusion(); await apresEnvoi(); renderBody(); };
   function exclureBox(g) {
     const c = S().relances?.clients.find((x) => x.group_uuid === g); if (!c) return;
+    $('#modal').className = 'modal'; $('#modal').dataset.cle = 'exclure';
     $('#modal').innerHTML = `<h3>Ne plus relancer ${esc(c.client)} ?</h3><p>Le client ne recevra aucune relance tant qu'il n'est pas réintégré.</p>
       <textarea id="motif" rows="2" placeholder="Motif : litige, accord de paiement…"></textarea>
       <div class="row"><button class="btn" onclick="A.fermer()">Annuler</button><button class="btn danger" id="mok">Exclure</button></div>`;
@@ -415,7 +445,8 @@ export function installerRelances(ctx) {
   return {
     chargerModeles, historiqueClient, barreSel, caseRel, aCocher, selRel, majSel, MAX_EMAILS_24H,
     actions: {
-      relanceBox, historiqueBox, relanceMasse, envoyerMasse, voirEmail, exclureBox, reintegrer,
+      relanceBox, historiqueBox, relanceMasse, envoyerMasse, voirEmail, exclureBox, reintegrer, voirMasse,
+      arreterMasse: () => { const M = S().masse; if (M?.enCours) { M.arret = true; dessinMasse(); majSel(); } },
       selRel: (g, on) => { if (on) selRel().add(g); else selRel().delete(g); majSel(); },
       selTout: (on) => { for (const c of aCocher()) if (on) selRel().add(c.group_uuid); else selRel().delete(c.group_uuid); renderBody(); },
       selAucun: () => { selRel().clear(); renderBody(); },

@@ -5,8 +5,8 @@
 // Toutes les données passent par la fonction « tableau » ; aucune clé ni donnée dans cette page.
 
 import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261130-3';
-import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261204-4';
-import { installerRelances } from './relance-ui.js?v=20261204-4';
+import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261204-5';
+import { installerRelances } from './relance-ui.js?v=20261204-5';
 
 const C = window.CONFIG || {};
 const $ = (s) => document.querySelector(s);
