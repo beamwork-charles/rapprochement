@@ -35,6 +35,19 @@ function find(hdr, ...names) {
   return null;
 }
 
+/** Export Themis sans en-tête : la première ligne remplie commence par un IBAN, deux dates, un libellé, la devise en H.
+ *  Renvoie le nom de compte à utiliser (« THEMIS » pour le code banque 11449 de Themis Banque, sinon « Compte FR… »), ou null. */
+const IBAN = /^FR\d{2}\s?\d{5}/;
+function sansEnTeteThemis(XLSX, rows) {
+  const r = rows.find((x) => x && x.some((c) => c && S(c.v) !== ''));
+  if (!r || r.length < 8) return null;
+  const v = (k) => (r[k] ? S(r[k].v) : '');
+  const montant = (k) => r[k] && typeof r[k].v === 'number';
+  if (!IBAN.test(v(0).replace(/\s/g, '')) || !D(XLSX, r[1]) || !D(XLSX, r[2]) || !v(3) || !(montant(5) || montant(6)) || !/^[A-Z]{3}$/.test(v(7))) return null;
+  const iban = v(0).replace(/\s/g, '');
+  return iban.slice(4, 9) === '11449' ? 'THEMIS' : `Compte ${iban.slice(0, 4)}…${iban.slice(-4)}`;
+}
+
 async function sha1(texte) {
   const buf = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(texte));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -68,7 +81,15 @@ export async function lireReleve(XLSX, data) {
     let cInfo = find(hdr, 'informationscomplementaires');
     const cCr = find(hdr, 'credit'), cDb = find(hdr, 'debit');
     let cAmt = null;
-    if (cDate === null || cLib === null || (cCr === null && cDb === null)) {
+    let cDb2 = cDb, cCr2 = cCr; // colonnes Débit / Crédit (modifiables pour l'export Themis sans en-tête)
+    let nomBanque = banque;
+    const themis = sansEnTeteThemis(XLSX, rows);
+    if (themis) {
+      // export « ExportMouvements » de Themis Banque sans ligne d'en-tête (relevé du 10/12/2026) : mêmes colonnes que
+      // l'export avec en-tête (Compte émetteur | Date d'opération | Date de valeur | Motifs | Références | Débit | Crédit | …)
+      cDate = 2; cLib = 3; cInfo = null; cDb2 = 5; cCr2 = 6; start = 0;
+      nomBanque = themis; // même nom de compte qu'avec l'onglet « THEMIS » : les opérations restent reconnues d'un relevé à l'autre
+    } else if (cDate === null || cLib === null || (cCr === null && cDb === null)) {
       const first = rows.find((r) => r && D(XLSX, r[0]));
       if (!first || first.length < 3) { warn.push(`Onglet « ${banque} » ignoré : format non reconnu`); continue; }
       cDate = 0; cLib = 1; cAmt = 2; cInfo = null; start = 0;
@@ -82,14 +103,15 @@ export async function lireReleve(XLSX, data) {
       if (!d) continue;
       let cr, db;
       if (cAmt !== null) { verifier(r[cAmt], i + 1); const a = N(r[cAmt]); [cr, db] = a > 0 ? [a, 0] : [0, -a]; }
-      else { if (cCr !== null) verifier(r[cCr], i + 1); cr = cCr !== null ? N(r[cCr]) : 0; db = cDb !== null ? N(r[cDb]) : 0; }
+      else { if (cCr2 !== null) verifier(r[cCr2], i + 1); cr = cCr2 !== null ? N(r[cCr2]) : 0; db = cDb2 !== null ? N(r[cDb2]) : 0; }
       const lib = S(r[cLib] && r[cLib].v);
       const info = cInfo !== null ? S(r[cInfo] && r[cInfo].v) : '';
       out.push({
-        banque, ligne: i + 1, date: d, libelle: lib, info, texte: (lib + ' ' + info).trim(),
+        banque: nomBanque, ligne: i + 1, date: d, libelle: lib, info, texte: (lib + ' ' + info).trim(),
         credit: Math.round(cr * 100) / 100, debit: Math.round(db * 100) / 100,
       });
     }
+    if (themis && !out.some((l) => l.banque === nomBanque)) warn.push(`Onglet « ${banque} » : export Themis reconnu mais aucune opération lue.`);
     if (illisibles.length) warn.push(`Onglet « ${banque} » : ${illisibles.length} montant(s) dans un format non reconnu (ligne${illisibles.length > 1 ? 's' : ''} ${illisibles.slice(0, 8).join(', ')}${illisibles.length > 8 ? '…' : ''}) — ces encaissements ne sont PAS pris en compte : corrigez le fichier ou vérifiez-les à la main.`);
   }
   // identifiant stable d'une opération (même si elle réapparaît dans un relevé suivant)
