@@ -942,6 +942,23 @@ function majTravail() {
   e.hidden = false;
 }
 
+/**
+ * Après un pointage : reste dû des factures payées mis à jour sans attendre la relecture d'Archie (sinon un 2e virement sur la
+ * même facture se croyait encore face au montant d'origine et réclamait à tort un complément, constaté le 10/12/2026 sur
+ * FA03-2026-000843). Le reste d'avant est gardé sur le paiement, pour l'email du complément.
+ */
+function majRestes(etat, paiements) {
+  for (const p of paiements || []) {
+    const f = etat.toutesFactures?.get(p.ref), iv = (etat.invoices || []).find((x) => x.ref === p.ref);
+    const avant = f?.reste ?? iv?.reste;
+    if (avant == null || p.reste_avant != null) continue;
+    p.reste_avant = avant;
+    const apres = r2(Math.max(0, avant - Number(p.montant || 0)));
+    if (f) f.reste = apres;
+    if (iv) iv.reste = apres;
+  }
+  if (S === etat) remplirFactures();
+}
 async function envoyer(items) {
   const etat = S; // l'envoi se termine sur l'état qui l'a lancé, même si l'écran change entre-temps
   if (!etat || etat.sending || refusLectureSeule()) return;
@@ -966,6 +983,7 @@ async function envoyer(items) {
       const recus = new Map((Array.isArray(data?.resultats) ? data.resultats : []).map((r) => [r.op_id, r]));
       // une ligne sans réponse lisible n'est jamais supposée réussie : le prochain essai vérifiera dans Archie
       for (const i of lot) etat.actions[i.id] = recus.get(i.id) || { resultat: 'erreur', message: msg || "Réponse illisible : réessayez, l'outil vérifiera d'abord dans Archie." };
+      for (const i of lot) if (etat.actions[i.id]?.resultat === 'ok') majRestes(etat, etat.actions[i.id].paiements);
       if (TRAVAIL) { TRAVAIL.fait = Math.min(items.length, k + lot.length); majTravail(); }
       if (S === etat) renderBody();
     }
@@ -1128,7 +1146,7 @@ function facturesDeLigne(l) {
   const parUuid = new Map([...parRef.values()].map((i) => [i.uuid, i]));
   const prop = (ref) => (l.props || []).find((x) => x.ref === ref);
   let aff;
-  if (isOk(l)) aff = (act(l).paiements || []).map((p) => ({ ref: p.ref, montant: Number(p.montant), inv: parRef.get(p.ref), du: prop(p.ref)?.reste_avant }));
+  if (isOk(l)) aff = (act(l).paiements || []).map((p) => ({ ref: p.ref, montant: Number(p.montant), inv: parRef.get(p.ref), du: p.reste_avant ?? prop(p.ref)?.reste_avant }));
   else aff = propsFor(l).filter((p) => p.montant > 0).map((p) => ({ ref: p.ref, montant: p.montant, inv: parUuid.get(p.uuid) || parRef.get(p.ref), uuid: p.uuid, space: p.space, client: p.client, du: prop(p.ref)?.reste_avant }));
   const montantsCites = Object.fromEntries([...(l.detail || '').matchAll(/\b((?:FAC|FA0\d)-20\d{2}-\d+) ([\d\s  ]+,\d{2}) €/g)].map((m) => [m[1], Number(m[2].replace(/[^\d,]/g, '').replace(',', '.'))]));
   const citees = aff.length ? [] : [...new Set((l.detail || '').match(REF_RE) || [])].map((ref) => ({ ref, inv: parRef.get(ref), montant: parRef.get(ref)?.reste ?? montantsCites[ref] ?? null }));
