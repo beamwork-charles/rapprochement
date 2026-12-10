@@ -288,7 +288,35 @@ export function run(bank, inv, pay, decisions, historique = []) {
     }
     return nameScore(payCore(p), l.norm) >= 90;
   };
-  for (const passe of [1, 2]) {
+  // Passe « b » (ajout du 10/12/2026) : paiement saisi à la main que ni le numéro ni le nom ne relient au virement.
+  // Elle ne passe qu'après la passe 1, pour ne jamais prendre un paiement qu'un autre virement cite directement.
+  //  - sigle : « VIR DE 61,80EUR IICS » pour INVESTISSEMENT, IMMOBILIER, CONSEIL ET STRATEGIE ;
+  //  - facture citée déjà soldée, paiement saisi sur une autre facture du même client, du même groupe ou du même
+  //    représentant : « SERENITINE DOM HIV 2026 000927 » (FAC-927 = loyer SERENITINE, déjà payé) saisi sur FAC-928 HIVERNA.
+  const SANS_SIGLE = new Set('ET DE DU DES D L LA LE LES AND OF EN A AU AUX'.split(' '));
+  const sigleDe = (nom) => {
+    const t = split(norm(nom)).filter((x) => !SANS_SIGLE.has(x) && !FORMES.has(x));
+    const s = t.map((x) => x[0]).join('');
+    return t.length >= 3 && t.length <= 6 && !STOP.has(s) && !MOTS_BANQUE.has(s) ? s : '';
+  };
+  const parSigle = (p, l) => { const s = (p._sigle ??= sigleDe(p.client)); return Boolean(s) && split(l.norm).includes(s); };
+  // factures citées par le libellé, comme à l'étape 2 : un numéro sans préfixe (« 2026 000927 ») existe souvent dans
+  // plusieurs bâtiments (FAC-, FA02-, FA03-…) ; on garde celle dont le client est nommé, sinon aucune
+  const citees = (l) => l.refs.flatMap(([a, n, an]) => {
+    if (a !== '?') return [byKeyMap.get([a, n, an].join('|'))].filter(Boolean);
+    const c = byNum.get(cleNum(n, an)) || [];
+    if (c.length <= 1) return c;
+    const c2 = c.filter((i) => nameScore(i.vars, l.norm) >= 88);
+    return c2.length === 1 ? c2 : [];
+  });
+  const parFactureCitee = (p, l) => {
+    const cit = citees(l);
+    if (!cit.length || cit.some((i) => i.reste > TOL)) return false; // une facture citée reste due : c'est elle qu'il faut pointer
+    const fp = p.facture_uuid ? invByUuid.get(p.facture_uuid) : null;
+    const pc = norm(p.client), pm = norm(fp?.manager || ''), pg = fp?.group_uuid || null;
+    return cit.some((i) => norm(i.client) === pc || (pg && i.group_uuid === pg) || (pm.length >= 5 && norm(i.manager || '') === pm));
+  };
+  for (const passe of [1, 'b', 2]) {
     const ordre = [...clients].sort(byKey((x) => [x.refs.length ? 0 : 1, x.date]));
     for (const l of ordre) {
       if (l.tab) continue;
@@ -307,6 +335,10 @@ export function run(bank, inv, pay, decisions, historique = []) {
             if ([...ptok].some((t) => btok.has(t))) { hit = [p]; break; }
           }
         }
+      } else if (passe === 'b') {
+        const proches = cand.filter((p) => Math.abs(p.montant - l.credit) <= TOL && (parSigle(p, l) || parFactureCitee(p, l)))
+          .sort(byKey((p) => [Math.abs(days(p.d, l.date))]));
+        if (proches.length) hit = [proches[0]];
       } else {
         const win = l.credit >= 150 ? 5 : 2;
         const same = cand.filter((p) => Math.abs(p.montant - l.credit) <= TOL && Math.abs(days(p.d, l.date)) <= win);
