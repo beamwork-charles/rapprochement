@@ -1415,9 +1415,12 @@ function emailsView() {
   }
   return h + `</tbody></table>`;
 }
+// OVR[id] : factures choisies à la main pour un virement, dans l'ordre (plusieurs possibles depuis le 10/12/2026, demande de Charles :
+// un virement qui règle plusieurs factures, y compris de clients différents). Le serveur « pointer » accepte jusqu'à 10 factures.
+const MAX_FACTURES = 10;
 function propsFor(l) {
   const o = OVR[l.id];
-  if (o) return o.uuid ? [o] : [];
+  if (o) return o.filter((x) => x.uuid);
   if (PICK.has(l.id)) return []; // « Choisir une autre facture » ouvert sans choix : la proposition écartée ne part pas
   return (l.props || []).map((p) => ({ uuid: p.uuid, space: p.space, montant: p.montant, ref: p.ref, client: p.client }));
 }
@@ -1446,32 +1449,50 @@ function avoirsProposition(l) {
 const resteAAffecter = (l) => Math.round((l.credit - (act(l)?.paiements || []).reduce((s, p) => s + Number(p.montant || 0), 0)) * 100) / 100;
 function proposition(l) {
   if (isOk(l)) return (act(l).paiements || []).map((p) => `<div class="prop"><span class="ref">${esc(p.ref)}</span> · ${eur(p.montant)}</div>`).join('');
-  const o = OVR[l.id];
   if (!PICK.has(l.id) && (l.props || []).length) {
     return `<div class="prop">${l.props.map(ligneProposition).join('')}</div>${avoirsProposition(l)}
-      <button class="link" onclick="A.pick('${l.id}',true)">Choisir une autre facture</button>`;
+      <button class="link" onclick="A.pick('${l.id}',true)">Choisir d'autres factures</button>`;
   }
-  const v = o && o.label ? o.label : '';
-  const mt = o && o.montant != null ? o.montant : '';
-  return `<div class="pick"><input class="f" list="invlist" placeholder="${S.archieEnCours ? 'Lecture d\'Archie en cours…' : 'N° de facture ou client…'}" value="${esc(v)}" onchange="A.choisir('${l.id}',this.value)">
-    <input class="m" placeholder="Montant" value="${mt === '' ? '' : String(mt).replace('.', ',')}" onchange="A.montant('${l.id}',this.value)"></div>
-    ${(l.props || []).length ? `<button class="link" onclick="A.pick('${l.id}',false)">Revenir à la proposition</button>` : ''}`;
+  const L = OVR[l.id] || [];
+  const fr = (x) => String(x).replace('.', ',');
+  // une ligne par facture choisie (facture, montant, retirer), puis une ligne vide pour en ajouter une autre
+  let h = L.map((o, k) => `<div class="pick"><input class="f" list="invlist" value="${esc(o.label)}" onchange="A.choisir('${l.id}',this.value,${k})">
+    <input class="m" placeholder="Montant" value="${fr(o.montant)}" onchange="A.montant('${l.id}',this.value,${k})">
+    <button class="link" title="Retirer cette facture" onclick="A.retirer('${l.id}',${k})">✕</button></div>`).join('');
+  const reparti = r2(L.reduce((s, o) => s + (o.montant || 0), 0));
+  const reste = r2(resteAAffecter(l) - reparti);
+  if (L.length < MAX_FACTURES && (!L.length || reste > 0.005)) {
+    h += `<div class="pick"><input class="f" list="invlist" placeholder="${S.archieEnCours ? 'Lecture d\'Archie en cours…' : L.length ? 'Ajouter une autre facture…' : 'N° de facture ou client…'}" value="" onchange="A.choisir('${l.id}',this.value)"></div>`;
+  }
+  if (L.length > 1) h += `<div class="sub">${L.length} factures · ${eur(reparti)} répartis sur ${eur(resteAAffecter(l))}</div>`;
+  return h + ((l.props || []).length ? `<button class="link" onclick="A.pick('${l.id}',false)">Revenir à la proposition</button>` : '');
 }
 const invLabel = (i) => `${i.ref} · ${i.client} · ${eur(i.reste)}`;
-function choisir(id, val) {
+/** Choix d'une facture : k = rang d'une facture déjà choisie à remplacer ; sans k, la facture s'ajoute aux autres. */
+function choisir(id, val, k) {
+  const l = S.lines.find((x) => x.id === id); if (!l) return;
+  const L = OVR[id] || (OVR[id] = []);
   const ref = (val || '').split(' · ')[0].trim();
+  if (!ref) { if (k != null) L.splice(k, 1); renderBody(); return; } // facture effacée : elle est retirée
   const i = S.invoices.find((x) => x.ref === ref);
-  const l = S.lines.find((x) => x.id === id);
-  if (!i) { delete OVR[id]; toast('Facture introuvable parmi les factures ouvertes'); renderBody(); return; }
-  OVR[id] = { uuid: i.uuid, space: i.space, ref: i.ref, client: i.client, label: invLabel(i), montant: Math.max(0, Math.min(resteAAffecter(l), i.reste)) };
+  if (!i) { toast('Facture introuvable parmi les factures ouvertes'); renderBody(); return; }
+  if (L.some((x, j) => j !== k && x.uuid === i.uuid)) { toast(`${i.ref} est déjà choisie pour ce virement`); renderBody(); return; }
+  if (k == null && L.length >= MAX_FACTURES) { toast(`Au plus ${MAX_FACTURES} factures par virement`); renderBody(); return; }
+  // montant proposé : ce qui reste du virement après les autres factures, sans dépasser le dû de celle-ci
+  const autres = r2(L.reduce((s, x, j) => s + (j === k ? 0 : x.montant || 0), 0));
+  const m = r2(Math.max(0, Math.min(resteAAffecter(l) - autres, i.reste)));
+  if (!(m > 0)) { toast("Le virement est déjà entièrement réparti : baissez d'abord le montant d'une autre facture"); renderBody(); return; }
+  const o = { uuid: i.uuid, space: i.space, ref: i.ref, client: i.client, label: invLabel(i), montant: m };
+  if (k != null && L[k]) L[k] = o; else L.push(o);
   renderBody();
 }
-function montant(id, val) {
-  const o = OVR[id]; if (!o) return;
+function montant(id, val, k = 0) {
+  const o = OVR[id]?.[k]; if (!o) return;
   const v = lireMontant(val);
-  if (v > 0) o.montant = v; else toast('Montant non compris : écrivez-le sous la forme 1234,56');
+  if (v > 0) o.montant = r2(v); else toast('Montant non compris : écrivez-le sous la forme 1234,56');
   renderBody();
 }
+function retirer(id, k) { OVR[id]?.splice(k, 1); renderBody(); }
 /**
  * Pointage d'UNE ligne : le clic sur « Valider » suffit, sans fenêtre de confirmation (demande de Charles, 27/11/2026).
  * La fenêtre reste pour une sélection de plusieurs lignes (validerSel). Ce que le pointage va faire d'un écart est
@@ -1632,7 +1653,7 @@ window.A = {
   pick: (id, on) => { if (on) PICK.add(id); else { PICK.delete(id); delete OVR[id]; } renderBody(); },
   ...RU.actions, envoiAuto,
   voirPartis: () => { if (S) { S.voirPartis = !S.voirPartis; renderBody(); } },
-  choisir, montant, validerUne, refuserBox, annulerBox, impMontant, imputerBox, emailAvance, emailVirement,
+  choisir, montant, retirer, validerUne, refuserBox, annulerBox, impMontant, imputerBox, emailAvance, emailVirement,
   emails: () => { TAB = 'emails'; SEL = new Set(); render(); chargerEmails(); },
   periode: (k) => { JE.periode = k; renderBody(); },
   periodeLibre: () => {
