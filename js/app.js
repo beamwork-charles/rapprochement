@@ -459,7 +459,10 @@ async function afficherAnalyseEnregistree(ops) {
   const [decs, orph, pts] = await Promise.all([
     toutLire(() => sb.from('decisions').select('op_id,refus,motif,annulation_demandee').order('op_id')),
     toutLire(() => sb.from('orphelins').select('*').eq('releve_id', rid).order('orphelin_id')),
-    toutLire(() => sb.from('pointages').select('id,op_id,facture_ref,montant,resultat,quand,message').eq('releve_id', rid).in('resultat', ['ok', 'envoi']).order('id')),
+    // pointages des opérations du relevé, quel que soit le dépôt pendant lequel ils ont été faits (les dépôts se cumulent :
+    // une opération reprise d'un dépôt précédent garde ses pointages) ; un pointage est toujours postérieur à son virement
+    toutLire(() => sb.from('pointages').select('id,op_id,facture_ref,montant,resultat,quand,message').in('resultat', ['ok', 'envoi']).gte('quand', S.releve.date_min || '2000-01-01').order('id'))
+      .then((L) => { const ids = new Set(ops.map((o) => o.op_id)); return L.filter((p) => ids.has(p.op_id)); }),
   ]);
   const decisions = Object.fromEntries(decs.map((d) => [d.op_id, d]));
   S.lines = ops.map((o) => {
@@ -708,59 +711,76 @@ async function enregistrerAnalyse() {
 }
 
 // ============================================================================ dépôt d'un relevé
+/** Relevé en cours (le plus récent, hors dépôt en échec ou clôturé) et ses encaissements, relus en base. */
+async function relevePrecedent() {
+  const { data: rel, error } = await sb.from('releves').select('id,fichier,statut,nb_encaissements').neq('statut', 'erreur').order('depose_le', { ascending: false }).limit(1);
+  if (error) throw new Error(error.message);
+  if (!rel.length || rel[0].statut === 'clos') return { releve: null, ops: [] };
+  const ops = await toutLire(() => sb.from('operations').select('op_id,banque,ligne,date_valeur,libelle,info,credit,debit').eq('releve_id', rel[0].id).order('ordre'));
+  if (rel[0].nb_encaissements != null && ops.length !== rel[0].nb_encaissements) {
+    throw new Error(`le relevé en cours « ${rel[0].fichier} » est incomplet (${ops.length} lignes sur ${rel[0].nb_encaissements}) : rechargez la page avant de déposer`);
+  }
+  return { releve: rel[0], ops };
+}
 async function deposer(fichier) {
   if (!fichier) return;
   try {
     const { lignes, avertissements } = await lireReleve(XLSX, await fichier.arrayBuffer());
     const credits = lignes.filter((l) => l.credit > 0);
     if (!credits.length) { toast(`Aucun encaissement trouvé dans « ${fichier.name} ». Vérifiez qu'il s'agit bien de l'export bancaire habituel.`); return; }
-    const dates = credits.map((l) => l.date).sort();
-    const total = credits.reduce((a, l) => a + l.credit, 0);
-    const comptes = [...new Set(lignes.map((l) => l.banque))];
-    // comparaison avec le relevé en cours : mêmes opérations = mêmes identifiants (refus, « vu » et pointages conservés)
-    const enCours = S?.releve ? S : null;
-    const connus = new Set((enCours?.bank || []).map((l) => l.id));
-    const dejaConnues = credits.filter((l) => connus.has(l.id)).length, nouvelles = credits.length - dejaConnues;
-    const fin = dates[dates.length - 1];
-    // lignes encore à traiter (prêtes ou à vérifier, non pointées) du relevé en cours qui ne sont PAS dans le nouveau fichier :
-    // elles disparaîtraient de l'écran (le nouveau relevé remplace l'ancien) — à pointer avant, ou dans Archie
+    if (S?.status === 'loading') { toast('Le relevé en cours se charge encore : attendez la fin du chargement avant de déposer.'); return; }
+    // Les dépôts se CUMULENT (demande de Charles du 10/12/2026) : le relevé à traiter = encaissements du relevé en cours
+    // + ceux du nouveau fichier, sans doublon (une même opération a le même identifiant d'un export à l'autre ; refus,
+    // « vu », avances et pointages y restent attachés). Un extrait d'une seule banque ou d'une courte période ne fait
+    // donc plus disparaître le reste. Les encaissements précédents sont relus en base au moment du dépôt.
+    const precedent = await relevePrecedent();
     const nouveauxIds = new Set(credits.map((l) => l.id));
-    const perdues = (enCours?.lines || []).filter((l) => ['pret', 'verif'].includes(l.tab) && !isOk(l) && !nouveauxIds.has(l.id));
-    let alerte = '';
-    if (enCours && dejaConnues === credits.length && credits.length === connus.size) {
-      alerte = `<div class="warn">Ce fichier contient exactement les mêmes encaissements que le relevé en cours (« ${esc(enCours.releve.fichier)} »). Le déposer ne change rien : pour relire Archie, utilisez plutôt « Actualiser ».</div>`;
-    } else if (enCours?.releve.date_max && fin < enCours.releve.date_max) {
-      alerte = `<div class="warn">Ce fichier s'arrête le <b>${dfr(fin)}</b>, avant le relevé en cours (« ${esc(enCours.releve.fichier)} », jusqu'au ${dfr(enCours.releve.date_max)}). Il deviendrait pourtant le relevé à traiter : les encaissements reçus après le ${dfr(fin)} n'apparaîtraient plus tant qu'un relevé plus récent n'est pas déposé.</div>`;
-    }
-    confirmBox('Déposer ce relevé ?',
-      `<div class="kv"><span>Fichier</span><b>${esc(fichier.name)}</b><span>Comptes</span><b>${esc(comptes.join(', '))}</b><span>Encaissements</span><b>${credits.length}</b><span>Total</span><b>${eur(total)}</b><span>Période</span><b>du ${dfr(dates[0])} au ${dfr(fin)}</b>
-       ${enCours ? `<span>Déjà dans le relevé en cours</span><b>${dejaConnues} (reconnues : refus, « vu » et pointages conservés)</b><span>Nouvelles</span><b>${nouvelles}</b>` : ''}</div>
+    const repris = precedent.ops.filter((o) => !nouveauxIds.has(o.op_id));
+    const connus = new Set(precedent.ops.map((o) => o.op_id));
+    const dejaConnues = credits.filter((l) => connus.has(l.id)).length, nouvelles = credits.length - dejaConnues;
+    const datesFichier = credits.map((l) => l.date).sort();
+    const total = credits.reduce((a, l) => a + l.credit, 0);
+    const comptes = [...new Set(credits.map((l) => l.banque))];
+    // relevé cumulé : opérations reprises + celles du fichier, dans l'ordre des dates
+    const tous = [
+      ...repris.map((o) => ({ id: o.op_id, banque: o.banque, ligne: o.ligne, date: o.date_valeur, libelle: o.libelle || '', info: o.info || '', credit: Number(o.credit), debit: Number(o.debit) })),
+      ...credits,
+    ].sort((a, b) => a.date.localeCompare(b.date) || a.banque.localeCompare(b.banque) || (a.ligne || 0) - (b.ligne || 0));
+    const datesTous = tous.map((l) => l.date).sort();
+    const totalTous = tous.reduce((a, l) => a + l.credit, 0);
+    const alerte = precedent.releve && !nouvelles
+      ? `<div class="warn">Tous les encaissements de ce fichier sont déjà dans le relevé en cours : le déposer ne change rien. Pour relire Archie, utilisez plutôt « Actualiser ».</div>` : '';
+    confirmBox('Ajouter ce relevé ?',
+      `<div class="kv"><span>Fichier</span><b>${esc(fichier.name)}</b><span>Comptes</span><b>${esc(comptes.join(', '))}</b><span>Encaissements du fichier</span><b>${credits.length} · ${eur(total)}</b><span>Période du fichier</span><b>du ${dfr(datesFichier[0])} au ${dfr(datesFichier.at(-1))}</b>
+       ${precedent.releve ? `<span>Déjà connus</span><b>${dejaConnues} (non dupliqués : refus, « vu » et pointages conservés)</b><span>Nouveaux</span><b>${nouvelles}</b>
+       <span>Relevé à traiter après l'ajout</span><b>${tous.length} encaissements · ${eur(totalTous)} · du ${dfr(datesTous[0])} au ${dfr(datesTous.at(-1))}</b>` : ''}</div>
        ${alerte}
-       ${perdues.length ? `<div class="warn"><b>${perdues.length} encaissement(s) encore à traiter</b> dans le relevé en cours (${eur(perdues.reduce((s, l) => s + l.credit, 0))}, du ${dfr(perdues.map((l) => l.date).sort()[0])} au ${dfr(perdues.map((l) => l.date).sort().pop())}) ne figurent pas dans ce fichier : ils ne seront plus affichés après le dépôt. Pointez-les avant, ou déposez un export qui couvre aussi cette période.</div>` : ''}
        ${avertissements.map((w) => `<div class="warn">${esc(w)}</div>`).join('')}
-       <p class="sub">Le relevé déposé devient le relevé à traiter. Rien n'est envoyé à Archie à cette étape.</p>`,
-      'Déposer', async () => {
+       <p class="sub">${precedent.releve ? 'Les encaissements déjà déposés restent à l\'écran ; ce fichier ajoute seulement ceux qui manquaient.' : 'Ce relevé devient le relevé à traiter.'} Rien n'est envoyé à Archie à cette étape.</p>`,
+      'Ajouter', async () => {
         if (S?.sending) { toast('Un envoi vers Archie est en cours : attendez sa fin avant de déposer un relevé.'); return; }
         S = { status: 'loading', progress: 'Enregistrement du relevé…', lines: [], orphelins: [], invoices: [], actions: {}, avertissements: [], sending: false, releve: null };
         render();
         let relId = null;
         try {
+          // le relevé en cours a-t-il changé depuis l'ouverture de la fenêtre (dépôt fait par quelqu'un d'autre) ?
+          const verif = await relevePrecedent();
+          if ((verif.releve?.id || null) !== (precedent.releve?.id || null)) throw new Error('un autre relevé vient d\'être déposé : rechargez la page puis recommencez');
           const { data: rel, error } = await sb.from('releves').insert({
-            fichier: fichier.name, date_min: dates[0], date_max: dates[dates.length - 1], nb_encaissements: credits.length,
-            total_encaissements: Math.round(total * 100) / 100, avertissements, depose_par: USER.id,
+            fichier: fichier.name, date_min: datesTous[0], date_max: datesTous.at(-1), nb_encaissements: tous.length,
+            total_encaissements: Math.round(totalTous * 100) / 100, avertissements, depose_par: USER.id,
           }).select().single();
           if (error) throw new Error(error.message);
           relId = rel.id;
-          const ordre = new Map(lignes.map((l, k) => [l.id, k]));
-          const rows = credits.map((l) => ({
-            releve_id: rel.id, op_id: l.id, banque: l.banque, ligne: l.ligne, ordre: ordre.get(l.id), date_valeur: l.date,
+          const rows = tous.map((l, k) => ({
+            releve_id: rel.id, op_id: l.id, banque: l.banque, ligne: l.ligne, ordre: k, date_valeur: l.date,
             libelle: l.libelle, info: l.info, credit: l.credit, debit: l.debit,
           }));
           for (let k = 0; k < rows.length; k += 500) {
             const r = await sb.from('operations').insert(rows.slice(k, k + 500));
             if (r.error) throw new Error(r.error.message);
           }
-          await sb.from('journal').insert({ action: 'dépôt', releve_id: rel.id, resultat: `${fichier.name} · ${credits.length} encaissements · ${eur(total)}` });
+          await sb.from('journal').insert({ action: 'dépôt', releve_id: rel.id, resultat: `${fichier.name} · ${credits.length} encaissements · ${eur(total)} · ${nouvelles} nouveaux · relevé cumulé : ${tous.length} encaissements${precedent.releve ? ` (repris de « ${precedent.releve.fichier} »)` : ''}` });
           await chargerReleve();
         } catch (e) {
           // dépôt interrompu : le relevé incomplet est écarté, on revient au précédent avec un message clair
@@ -1595,8 +1615,8 @@ function closeM() {
   $('#mbg').classList.remove('show');
   const m = $('#modal'); m.className = 'modal'; m.dataset.cle = '';
 }
-// (Le bouton « Clôturer le relevé » a été retiré le 27/11/2026 à la demande de Charles : déposer un nouveau relevé
-//  remplace déjà l'ancien. Le statut « clos » reste reconnu au chargement, au cas où un relevé le porterait.)
+// (Le bouton « Clôturer le relevé » a été retiré le 27/11/2026 à la demande de Charles. Depuis le 10/12/2026, un nouveau
+//  dépôt s'ajoute au relevé en cours, sans doublon. Le statut « clos » reste reconnu au chargement, au cas où un relevé le porterait.)
 function remplirFactures() { $('#invlist').innerHTML = (S?.invoices || []).map((i) => `<option value="${esc(invLabel(i))}">`).join(''); }
 
 // ============================================================================ actions exposées à l'écran
