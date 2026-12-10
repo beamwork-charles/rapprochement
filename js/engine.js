@@ -390,7 +390,22 @@ export function run(bank, inv, pay, decisions, historique = []) {
     return ['trop', surplus];
   };
   const setVerif = (l, kind, ecart, texte) => { l.tab = 'verif'; l.probleme = PROBLEMES[kind]; l.ecart = ecart; l.detail = texte; };
+  // Client reconnu (nom ou libellé appris) mais montant sans correspondance exacte (demande de Charles, 10/12/2026 : des clients
+  // paient régulièrement un peu moins ou un peu plus) : le virement est proposé sur les factures les plus anciennes. S'il manque
+  // de l'argent, le reste sera réclamé au client ; s'il y en a trop, l'excédent deviendra une avance. Un excédent supérieur au
+  // montant dû n'est pas proposé : le virement visait sans doute autre chose (« Montant différent », à regarder).
+  const repartir = (l, cinv, origine) => {
+    const A = l.credit, tot = r2(cinv.reduce((s, i) => s + i.reste_cur, 0));
+    if (!cinv.length || (A > tot && A - tot > tot)) return false;
+    const [res, gap] = allocate(l, cinv);
+    if (res === 'partiel') setVerif(l, 'partiel', gap, `${origine} : virement de ${fr(A)} pour ${fr(tot)} dus, affecté aux factures les plus anciennes : il restera ${fr(-gap)} à réclamer`);
+    else if (res === 'trop') setVerif(l, 'trop', gap, `${origine} : factures ouvertes (${fr(tot)}) soldées, ${fr(gap)} reçus en trop gardés en avance`);
+    else if (res === 'surplus') setVerif(l, 'confirmer', 0, `${origine} : le surplus du virement solde exactement d'autres factures plus récentes du même client`);
+    else { l.tab = 'pret'; l.regle = `${origine} : montant exact`; }
+    return true;
+  };
 
+  const aRepartir = []; // traités après tous les montants exacts, pour ne jamais leur prendre une facture
   const order = clients.filter((l) => !l.tab).sort(byKey((x) => [x.refs.length ? 0 : 1, x.date, -x.credit]));
   for (const l of order) {
     const A = l.credit;
@@ -452,6 +467,7 @@ export function run(bank, inv, pay, decisions, historique = []) {
         l.regle = sub.length > 1 ? `Nom du client, ${sub.length} factures réglées par un seul virement` : 'Nom du client et montant exact';
         continue;
       }
+      aRepartir.push([l, cinv, `${cinv[0].client} (nom reconnu)`]);
       const tot = r2(cinv.reduce((s, i) => s + i.reste_cur, 0));
       setVerif(l, 'different', r2(A - tot), `${cinv[0].client} : ${cinv.length} facture(s) ouverte(s) pour ${fr(tot)} (` + cinv.slice(0, 5).map((i) => `${i.ref} ${fr(i.reste_cur)}`).join(', ') + ')');
       continue;
@@ -478,6 +494,7 @@ export function run(bank, inv, pay, decisions, historique = []) {
         continue;
       }
       if (cinv.length) {
+        aRepartir.push([l, cinv, `Libellé appris (${a.client}${quand})`]);
         const tot = r2(cinv.reduce((s, i) => s + i.reste_cur, 0));
         setVerif(l, 'different', r2(A - tot), `Libellé appris (${a.client}${quand}) : ${cinv.length} facture(s) ouverte(s) pour ${fr(tot)} (` + cinv.slice(0, 5).map((i) => `${i.ref} ${fr(i.reste_cur)}`).join(', ') + ')');
         continue;
@@ -491,6 +508,8 @@ export function run(bank, inv, pay, decisions, historique = []) {
     }
     setVerif(l, 'inconnu', A, same.length ? `Aucune facture ouverte ne correspond (${same.length} facture(s) du même montant)` : 'Aucune facture ouverte ne correspond');
   }
+
+  for (const [l, cinv, origine] of aRepartir) repartir(l, cinv.filter((i) => i.reste_cur > TOL), origine); // sinon « Montant différent » reste
 
   for (const l of lines) if (l.cat !== 'Client') { l.tab = 'cote'; l.motif = MOTIFS_COTE[l.cat]; l.detail = ''; }
 

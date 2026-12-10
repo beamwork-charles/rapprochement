@@ -1,7 +1,7 @@
 // Écran « Pointage » : connexion, dépôt du relevé, analyse (moteur dans le navigateur), validation vers Archie.
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
 import { lireReleve } from './releve.js?v=20261210-1';
-import * as E from './engine.js?v=20261210-4';
+import * as E from './engine.js?v=20261210-5';
 import * as RL from './relances.js?v=20261207-1';
 import * as D from './relances-donnees.js?v=20261207-1';
 import { installerRelances } from './relance-ui.js?v=20261207-1';
@@ -1204,14 +1204,20 @@ function modelesEmail(l, b) {
   C.push("Pourriez-vous nous communiquer la date et le libellé de votre virement, le nom du titulaire du compte émetteur ou toute autre information utile, accompagnés si possible d'une capture d'écran de l'ordre de virement ? Nous l'affecterons dès réception de votre réponse.");
   C.push(`Afin d'éviter cette situation, nous vous remercions de préciser à l'avenir le numéro de facture dans le libellé de vos virements${fx[0] ? ` (par exemple : ${fx[0].ref})` : ''}.`);
 
-  // complément de virement requis
-  const reste = totalDu != null ? r2(totalDu - l.credit) : null;
+  // complément de virement requis (virement pointé ou proposé sur des factures : seul le reste des factures partiellement payées
+  // est réclamé, demande de Charles du 10/12/2026 ; sinon, montant dû des factures citées moins le virement)
+  const partiels = aff.filter((x) => du(x) != null && r2(du(x) - x.montant) >= 0.01);
+  const reste = aff.length && aff.every((x) => du(x) != null) ? r2(partiels.reduce((s, x) => s + du(x) - x.montant, 0)) : totalDu != null ? r2(totalDu - l.credit) : null;
   const resteTxt = reste != null && reste > 0 ? eur(reste) : '[montant restant]';
+  const refK = partiels.length ? partiels.map((x) => x.ref).join(', ') : refTxt;
   const K = [recu];
-  if (fx.length === 1) K.push(`Il concerne la facture ${fx[0].ref}, dont le montant dû est de ${du(fx[0]) != null ? eur(du(fx[0])) : '[montant dû]'} : il reste donc ${resteTxt} à régler.`);
+  if (aff.length === 1) K.push(`Il a été affecté à la facture ${aff[0].ref}, dont le montant dû est de ${du(aff[0]) != null ? eur(du(aff[0])) : '[montant dû]'} : il reste donc ${resteTxt} à régler.`);
+  else if (aff.length > 1) K.push(`Il a été affecté aux factures suivantes :\n${aff.map((x) => `- ${x.ref} : ${eur(x.montant)}${du(x) != null ? (r2(du(x) - x.montant) >= 0.01 ? ` sur ${eur(du(x))} dus` : ' (soldée)') : ''}`).join('\n')}\nIl reste donc ${resteTxt} à régler${partiels.length === 1 ? ` sur la facture ${partiels[0].ref}` : ''}.`);
+  else if (fx.length === 1) K.push(`Il concerne la facture ${fx[0].ref}, dont le montant dû est de ${du(fx[0]) != null ? eur(du(fx[0])) : '[montant dû]'} : il reste donc ${resteTxt} à régler.`);
   else if (fx.length > 1) K.push(`Il concerne les factures suivantes :\n${listeDu}\nsoit ${totalDu != null ? eur(totalDu) : '[montant dû]'} au total : il reste donc ${resteTxt} à régler.`);
   else K.push(`Il ne couvre cependant pas la totalité du montant dû : il reste ${resteTxt} à régler sur la facture [numéro de facture].`);
-  K.push(`Merci d'effectuer ce complément de virement en indiquant le numéro de facture (${refTxt}) en référence : cela nous permettra de l'associer immédiatement à votre règlement.`);
+  K.push(`Merci d'effectuer ce complément de virement en indiquant le numéro de facture (${refK}) dans le libellé : cela nous permettra de l'associer immédiatement à votre règlement. Vous trouverez nos coordonnées bancaires en pièce jointe.`);
+  K.push(`À l'avenir, merci d'indiquer systématiquement le numéro de chaque facture réglée dans le libellé de vos virements.`);
 
   // trop-perçu
   const surplus = totalDu != null ? r2(l.credit - totalDu) : null;
@@ -1226,13 +1232,19 @@ function modelesEmail(l, b) {
     { id: 'motif', libelle: `Selon le motif (${l.probleme})`, objet: b.objet, texte: b.texte, motif: l.probleme, factures: b.refs },
     { id: 'confirmation', libelle: 'Virement non identifié : demander le libellé et une capture', motif: 'Demande d’identification du virement', factures: fx.map((x) => x.ref),
       objet: fx.length === 1 ? `Votre règlement de la facture ${fx[0].ref} : merci de nous aider à l'identifier` : `Votre virement de ${eur(l.credit)} : merci de nous aider à l'identifier`, texte: texte(C) },
-    { id: 'complement', libelle: 'Complément de virement requis', motif: 'Complément de virement demandé', factures: fx.map((x) => x.ref),
+    { id: 'complement', libelle: 'Complément de virement requis', motif: 'Complément de virement demandé', factures: fx.map((x) => x.ref), rib: true,
       objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} : complément${reste > 0 ? ` de ${eur(reste)}` : ''} à régler`, texte: texte(K) },
     { id: 'trop', libelle: 'Trop-perçu', motif: 'Trop-perçu signalé', factures: fx.map((x) => x.ref),
       objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} : trop-perçu${surplus > 0 ? ` de ${eur(surplus)}` : ''}`, texte: texte(T) },
   ];
 }
 
+/** Montant encore dû sur les factures du virement (pointé ou proposé), s'il atteint le seuil de relance : sinon 0. */
+function resteAReclamer(l) {
+  const { aff } = facturesDeLigne(l);
+  const r = r2(aff.reduce((s, x) => s + (x.du != null ? Math.max(0, x.du - x.montant) : 0), 0));
+  return r >= SEUIL_ECART ? r : 0;
+}
 function emailVirement(id) {
   const l = S.lines.find((x) => x.id === id); if (!l) return;
   const b = brouillonEmail(l);
@@ -1243,7 +1255,7 @@ function emailVirement(id) {
     cle: l.id, type: 'virement', op_id: l.id, motif: l.probleme, client, group_uuid: invs[0]?.group_uuid || null,
     factures: b.refs, montant: l.credit, date_virement: l.date, destinataires: [...new Set(invs.flatMap((i) => i.contacts || []))], aChercher,
     objet: b.objet, texte: b.texte,
-    modeles: modelesEmail(l, b),
+    modeles: modelesEmail(l, b), modeleDefaut: resteAReclamer(l) ? 'complement' : null,
     resume: `<span>Virement</span><b>${eur(l.credit)} du ${dfr(l.date)}</b><span>Motif</span><b>${esc(l.probleme)}${isOk(l) ? ' · pointé' : ''}</b>${client ? `<span>Client</span><b>${esc(client)}</b>` : ''}`,
   });
 }
@@ -1251,6 +1263,10 @@ function emailVirement(id) {
 /** Fenêtre d'email : destinataires, objet et texte modifiables, puis « Envoyer ». */
 function emailBox(ctx) {
   const d = BROUILLONS[ctx.cle] || (BROUILLONS[ctx.cle] = { a: ctx.destinataires.join(', '), objet: ctx.objet, texte: ctx.texte, copie: true, service: ctx.service || RL.SERVICE_DEFAUT, modifieA: false, nouveau: true, modele: ctx.modeles?.[0]?.id || null, parModele: {} });
+  if (d.nouveau && ctx.modeleDefaut) { // ouvert directement sur le modèle demandé (complément de virement : RIB joint)
+    const mo = (ctx.modeles || []).find((x) => x.id === ctx.modeleDefaut);
+    if (mo) { d.modele = mo.id; d.objet = mo.objet; d.texte = mo.texte; d.rib = !!mo.rib; }
+  }
   const modeles = ctx.modeles || [];
   const repris = !d.nouveau; d.nouveau = false;
   const m = $('#modal');
@@ -1293,6 +1309,7 @@ function emailBox(ctx) {
     const mo = modeles.find((x) => x.id === d.modele), deja = d.parModele[d.modele];
     d.objet = deja?.objet ?? mo.objet; d.texte = deja?.texte ?? mo.texte;
     $('#em-objet').value = d.objet; $('#em-texte').value = d.texte;
+    if (mo.rib) { d.rib = true; $('#em-rib').checked = true; }
   });
   $('#em-ok').onclick = () => envoyerEmail(ctx, d);
   // email déjà envoyé pour cette ligne : « Envoyer » reste grisé tant que « Envoyer quand même » n'est pas coché
@@ -1498,12 +1515,15 @@ function retirer(id, k) { OVR[id]?.splice(k, 1); renderBody(); }
  * La fenêtre reste pour une sélection de plusieurs lignes (validerSel). Ce que le pointage va faire d'un écart est
  * indiqué sur la ligne elle-même, avant le clic (noteEcart).
  */
-function validerUne(id) {
+async function validerUne(id) {
   if (S.sending || refusLectureSeule()) return;
   const l = S.lines.find((x) => x.id === id); if (!l) return;
   const P = propsFor(l).filter((p) => p.montant > 0);
   if (!P.length) return;
-  envoyer([{ id, props: P.map((p) => ({ uuid: p.uuid, space: p.space, montant: p.montant })) }]);
+  const etat = S;
+  await envoyer([{ id, props: P.map((p) => ({ uuid: p.uuid, space: p.space, montant: p.montant })) }]);
+  // il manque de l'argent sur une facture : la fenêtre du complément s'ouvre, prête à envoyer (demande de Charles, 10/12/2026)
+  if (S === etat && isOk(l) && !aEnvoye(l.id) && !$('#mbg').classList.contains('show') && resteAReclamer(l)) emailVirement(id);
 }
 /** Ce qu'il adviendra de la différence entre le virement et le montant proposé (affiché sous la proposition). */
 function noteEcart(l) {
