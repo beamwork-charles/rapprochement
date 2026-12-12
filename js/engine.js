@@ -26,6 +26,11 @@ const dn = (iso) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(
 const days = (a, b) => dn(a) - dn(b);
 const addDays = (iso, n) => new Date((dn(iso) + n) * 86400000).toISOString().slice(0, 10);
 const r2 = (x) => Math.round(x * 100) / 100;
+/** Un virement ne paie pas une facture émise longtemps APRÈS lui (relevés historiques déposés le 12/12/2026 : un virement de
+ *  juillet était proposé sur une facture du 29/11). Tolérance : facture émise au plus 7 jours après le virement (paiement
+ *  d'avance d'une facture datée de fin de mois). Ne s'applique pas quand le libellé cite le n° de la facture. */
+export const AVANCE_MAX_J = 7;
+const emiseAvant = (i, l) => !i.date || days(i.date, l.date) <= AVANCE_MAX_J;
 
 /** '2026-11-12T23:00:00' (UTC) -> date locale Paris '2026-11-13' */
 const FMT_PARIS = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -451,7 +456,12 @@ export function run(bank, inv, pay, decisions, historique = []) {
       let best = null, bestS = -Infinity;
       for (const v of scored.values()) { const m = Math.max(...v.map(([s]) => s)); if (m > bestS) { bestS = m; best = v; } }
       let base = best.filter(([, i]) => i.date <= l.date).map(([, i]) => i);
-      if (!base.length) base = best.map(([, i]) => i);
+      if (!base.length) base = best.map(([, i]) => i).filter((i) => emiseAvant(i, l));
+      if (!base.length) {
+        const plusAncienne = best.map(([, i]) => i).sort(byKey((i) => [i.date]))[0];
+        setVerif(l, 'inconnu', A, `${plusAncienne.client} : aucune facture ouverte émise avant ce virement (la plus ancienne, ${plusAncienne.ref}, date du ${dateFr(plusAncienne.date)}) — sans doute une facture déjà réglée dans Archie`);
+        continue;
+      }
       const cinv = [...base].sort(byKey((i) => [i.date]));
       const exact = cinv.filter((i) => Math.abs(i.reste_cur - A) <= TOL);
       if (exact.length) {
@@ -480,7 +490,7 @@ export function run(bank, inv, pay, decisions, historique = []) {
       const a = vus.sort((x, y) => String(y.date || '').localeCompare(String(x.date || '')))[0];
       const quand = a.date ? ` le ${dateFr(a.date)}` : '';
       l.appris = { client: a.client, date: a.date, par: a.par };
-      const cinv = inv.filter((i) => i.core === a.core && i.reste_cur > TOL && i.state !== 'draft').sort(byKey((i) => [i.date]));
+      const cinv = inv.filter((i) => i.core === a.core && i.reste_cur > TOL && i.state !== 'draft' && emiseAvant(i, l)).sort(byKey((i) => [i.date]));
       const exact = cinv.filter((i) => Math.abs(i.reste_cur - A) <= TOL);
       const sub = exact.length ? null : subsetExact(cinv.map((i) => [i.reste_cur, i]), A);
       if (exact.length === 1 || sub) {
