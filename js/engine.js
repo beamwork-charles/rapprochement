@@ -73,6 +73,16 @@ export function refs(text) {
 
 const STOP = new Set('SAS SARL SA SASU SCI EURL SC SELARL SELAS SNC LLC LTD LIMITED GMBH BV NV INC SPV SL SLP EI THE BUREAU FRANCE PARIS GROUPE GROUP CAPITAL PARTNERS INVEST INVESTMENT CONSEIL CONSULTING HOLDING FINANCE INTERNATIONAL EUROPE SOCIETE COMPAGNIE ET DE DU DES LA LE LES AND OF MONSIEUR MADAME MME M MR'.split(' '));
 const FORMES = new Set(['SAS', 'SARL', 'SA', 'SASU', 'SCI', 'EURL', 'THE']);
+/** Mots de métier ou de secteur partagés par des clients distincts (12/12/2026 : « EVI SJA AVOCATS » était proposé à
+ *  REVEABILITY AVOCATS sur le seul mot AVOCATS). Ils restent dans le nom, mais ne suffisent plus seuls à reconnaître un client. */
+const GENERIQUES = new Set(('AVOCAT AVOCATS NOTAIRE NOTAIRES CABINET ASSOCIES ASSOCIATES ADVISORY ADVISORS ADVISERS MANAGEMENT SERVICES '
+  + 'SOLUTIONS PATRIMOINE IMMOBILIER IMMOBILIERE CORPORATION COMPANY EXECUTIVE CONSEILS CONSULTANTS FINANCIERE HOLDINGS '
+  + 'TECHNOLOGIES TECHNOLOGY PRODUCTION PRODUCTIONS CONSTRUCTION COACHING PROPERTIES INVESTMENTS INVESTISSEMENT INVESTISSEMENTS '
+  + 'STRATEGIE COMMERCIAL ECOMMERCE AGENCY AGENCE STUDIO STUDIOS VENTURES VENTURE SYSTEMES SYSTEMS PARTENAIRES GESTION').split(' '));
+const distinctif = (t) => !STOP.has(t) && !GENERIQUES.has(t);
+/** Test des mots qui peuvent reconnaître un nom : ses mots distinctifs ; à défaut (nom fait seulement de mots de métier,
+ *  ex. IMMOBILIER COMMERCIAL CONSEIL), tous ses mots hors STOP comme avant. */
+const motsUtiles = (toks) => (toks.some(distinctif) ? distinctif : (t) => !STOP.has(t));
 
 export function core(name) {
   const allt = split(norm(name));
@@ -109,11 +119,12 @@ function tokScore(c, btoks) {
   const res = new Map(toks.map((t) => [t, found(t)]));
   const f = toks.filter((t) => res.get(t));
   const strong = f.filter((t) => res.get(t) === 'exact' || +res.get(t).slice(6) >= 5);
+  const utile = toks.length > 1 ? motsUtiles(toks) : distinctif; // un nom réduit à « CONSEILS » ne reconnaît rien
   if (f.length === toks.length) {
-    if (toks.length > 1 && strong.some((t) => !STOP.has(t))) return 100;
-    if (toks.length === 1 && toks[0].length >= 5 && strong.length) return 100;
+    if (toks.length > 1 && strong.some(utile)) return 100;
+    if (toks.length === 1 && toks[0].length >= 5 && strong.length && distinctif(toks[0])) return 100;
   }
-  const strong2 = strong.filter((t) => !STOP.has(t));
+  const strong2 = strong.filter(utile);
   if (strong2.length && Math.max(...strong2.map((t) => t.length)) >= 7 && f.length * 2 >= toks.length) return 90;
   return 0;
 }
@@ -336,7 +347,8 @@ export function run(bank, inv, pay, decisions, historique = []) {
           const btok = new Set(split(l.norm));
           for (const p of [...cand].sort(byKey((p) => [Math.abs(days(p.d, l.date))]))) {
             if (Math.abs(p.montant - l.credit) > TOL || Math.abs(days(p.d, l.date)) > 7) continue;
-            const ptok = new Set(payCore(p).flatMap((v) => split(v)).filter((t) => t.length >= 3 && !STOP.has(t)));
+            const ptoks = payCore(p).flatMap((v) => split(v)).filter((t) => t.length >= 3);
+            const ptok = new Set(ptoks.filter(motsUtiles(ptoks)));
             if ([...ptok].some((t) => btok.has(t))) { hit = [p]; break; }
           }
         }
