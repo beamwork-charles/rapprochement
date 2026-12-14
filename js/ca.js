@@ -1,0 +1,302 @@
+// Onglet CA du tableau de bord (demande de Caroline, 14/12/2026) : le réel au jour le jour et l'estimé des mois à venir,
+// tirés d'Archie. Fonctions pures, sans accès réseau.
+//   Réel : factures moins avoirs, HT, dépôts de garantie exclus, chaque ligne rangée dans le(s) mois qu'elle couvre (au prorata des jours).
+//   Facturé du mois : factures datées du mois moins avoirs datés du mois (la vue comptable de Patrick).
+//   Reste à facturer / estimé : abonnements en cours et à venir (prix de la grille, remise et sa date de fin), moins ce qui est déjà
+//   facturé pour ce client et ce mois (les loyers facturés à la main, sans lien avec l'abonnement, sont ainsi comptés une seule fois).
+//   CA additionnel des mois à venir : moyenne des 3 derniers mois complets, affichée à part.
+import { BATIMENTS, categorie, prixNetAu } from './occupation.js?v=20261214-1';
+
+export const REGLE_CA = 1; // version du calcul : un instantané plus ancien est recalculé
+export const DEBUT_LECTURE = '2025-12-01'; // factures lues depuis cette date (les loyers de janvier 2026 sont facturés fin décembre 2025)
+export const PREMIER_MOIS = '2026-01';
+export const HORIZON_MOIS = 12;
+export const NATURES = [
+  ['bureaux', 'Bureaux', 'abo'], ['coresidents', 'Co-résidents', 'abo'], ['itinerants', 'Itinérants', 'abo'],
+  ['parking', 'Parking', 'abo'], ['domiciliation', 'Domiciliation', 'abo'], ['autres', 'Autres abonnements', 'abo'],
+  ['salles', 'Salles de réunion', 'add'], ['evenements', 'Événements', 'add'], ['services', 'Services et fournitures', 'add'],
+  ['impressions', 'Impressions', 'add'], ['frais', "Frais d'installation", 'add'], ['autres_fact', 'Autres facturations', 'add'],
+];
+const ABO = new Set(NATURES.filter((n) => n[2] === 'abo').map((n) => n[0]));
+const RE_LOYER = /r[ée]sident|plateau|itin[ée]rant|domicil|parking/i;
+const TYPE_NATURE = { booking: 'salles', event: 'evenements', purchase: 'services', printing: 'impressions', charge: 'frais' };
+const SEUIL_SANS_FACTURE = { euros: 100, part: 0.1 }; // contrat sans facture : écart d'au moins 100 € et 10 % de l'estimé
+
+const arrondi = (x) => Math.round(x * 100) / 100;
+const codeBat = (space) => BATIMENTS.find((b) => b.space === space)?.code || space;
+
+// ------------------------------------------------------------------ compactage (le même que dans la fonction « tableau »)
+/** Jour (heure de Paris) d'une date Archie ; reculer d'une seconde pour une fin de période (« 2027-01-01T00:00 » = 31/12). */
+export function jourParis(iso, fin = false) {
+  if (typeof iso !== 'string' || !iso) return null;
+  const t = Date.parse(iso); if (!isFinite(t)) return null;
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date(fin ? t - 1000 : t));
+}
+const num = (x) => (typeof x === 'number' && isFinite(x) ? Math.round(x * 100) / 100 : 0);
+// libellé + description de l'article : la période d'un loyer facturé à la main (« Du 01/01/2027 au 31/01/2027 ») est souvent dans la seconde
+const lib = (l) => [l?.description, l?.item_description].filter(Boolean).join(' · ').replace(/\s+/g, ' ').trim().slice(0, 140);
+const ligneFacture = (l) => [String(l?.type || ''), num(l?.price_with_discount), jourParis(l?.period_start_date), jourParis(l?.period_end_date, true), l?.subscription?.uuid || null, lib(l)];
+/** Facture Archie réduite : { sp, r: référence, d: date, s: état, g: client (groupe), c: nom, l: [[type, HT, début, fin, abonnement, libellé]] } */
+export function compacterFacture(f, space) {
+  return {
+    u: f?.uuid || null, sp: space, r: f?.reference || null, d: jourParis(f?.invoice_date), s: String(f?.state || ''),
+    g: f?.group?.uuid || null, c: String(f?.billed_entity_name || f?.group?.name || '').slice(0, 60),
+    l: (Array.isArray(f?.lines) ? f.lines : []).filter((l) => l && !l.deleted).map(ligneFacture),
+  };
+}
+/** Avoir Archie réduit : même forme, plus o et od (référence et date de la facture d'origine) et ol (ses lignes, pour retrouver les périodes). */
+export function compacterAvoir(a, space) {
+  const o = a?.origin_invoice && typeof a.origin_invoice === 'object' ? a.origin_invoice : null;
+  return {
+    u: a?.uuid || null, sp: space, r: a?.reference || null, d: jourParis(a?.credit_note_date || a?.invoice_date), s: String(a?.state || ''),
+    g: a?.group?.uuid || null, c: String(a?.billed_entity_name || a?.group?.name || '').slice(0, 60),
+    o: o?.reference || null, od: jourParis(o?.invoice_date),
+    l: (Array.isArray(a?.lines) ? a.lines : []).filter((l) => l && !l.deleted).map(ligneFacture),
+    ol: (Array.isArray(o?.lines) ? o.lines : []).filter((l) => l && !l.deleted).map(ligneFacture),
+  };
+}
+
+// ------------------------------------------------------------------ outils de dates
+export const moisDe = (jour) => jour.slice(0, 7);
+export function moisSuivant(m, n = 1) { const d = new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7) - 1 + n, 1)); return d.toISOString().slice(0, 7); }
+export function listeMois(de, a) { const out = []; for (let m = de; m <= a; m = moisSuivant(m)) out.push(m); return out; }
+const joursDuMois = (m) => new Date(Date.UTC(+m.slice(0, 4), +m.slice(5, 7), 0)).getUTCDate();
+const finDuMois = (m) => `${m}-${String(joursDuMois(m)).padStart(2, '0')}`;
+
+/** Répartit un montant sur les mois de la période [début, fin] au prorata des jours. */
+export function ventiler(debut, fin, montant) {
+  if (!fin || fin < debut) fin = debut;
+  const out = {};
+  const A = Date.parse(debut + 'T12:00:00Z'), B = Date.parse(fin + 'T12:00:00Z');
+  const total = Math.round((B - A) / 864e5) + 1;
+  if (total > 800) { out[moisDe(debut)] = montant; return out; } // période aberrante : rangée au début
+  for (let m = moisDe(debut); m <= moisDe(fin); m = moisSuivant(m)) {
+    const a = Math.max(A, Date.parse(m + '-01T12:00:00Z')), b = Math.min(B, Date.parse(finDuMois(m) + 'T12:00:00Z'));
+    const j = Math.round((b - a) / 864e5) + 1;
+    if (j > 0) out[m] = (out[m] || 0) + montant * j / total;
+  }
+  return out;
+}
+
+const RE_PERIODE = /du\s+(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})\s+(?:à|au|a|-)\s+(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/i;
+const p2 = (x) => String(x).padStart(2, '0');
+/** Période d'une ligne : dates d'Archie, sinon « Du 01/01/2027 au 31/01/2027 » dans le libellé, sinon le jour du document. */
+export function periodeDe(ligne, jourDoc) {
+  const [, , debut, fin, , libelle] = ligne;
+  if (debut) return { debut, fin: fin || debut, lue: true };
+  const m = RE_PERIODE.exec(libelle || '');
+  if (m) return { debut: `${m[3]}-${p2(m[2])}-${p2(m[1])}`, fin: `${m[6]}-${p2(m[5])}-${p2(m[4])}`, lue: true };
+  return { debut: jourDoc, fin: jourDoc, lue: false };
+}
+/** Dépôt de garantie : ligne « deposit » d'Archie, ou libellé explicite (alors signalé). */
+export const estDG = (ligne) => ligne[0] === 'deposit' || /d[ée]p[ôo]t\s+de\s+garantie|\bcaution\b/i.test(ligne[5] || '');
+const ignoree = (f) => /draft|cancel|void/i.test(f.s || '');
+
+// ------------------------------------------------------------------ estimé des abonnements
+const finEffective = (a) => [a.fin, a.annulation].filter(Boolean).sort()[0] || null;
+/** Prix de base à une date : dernière entrée de la grille d'Archie à cette date, sinon le prix de l'abonnement. */
+function prixBaseAu(a, jour) {
+  const g = (a.grille || []).filter((x) => x && x[0] && x[1] != null).sort((x, y) => x[0].localeCompare(y[0]));
+  let p = null;
+  for (const [d, v] of g) if (d <= jour) p = v;
+  return p ?? g[0]?.[1] ?? a.prix ?? a.prix_remise ?? 0;
+}
+const PAR_MOIS = { month: 1, year: 1 / 12, quarter: 1 / 3, semester: 1 / 6, week: 52 / 12, day: 365 / 12 };
+/** Montant HT attendu d'un abonnement pour un mois (prorata des jours d'activité dans le mois). */
+export function estimeAbonnement(a, m) {
+  const fin = finEffective(a);
+  if (a.debut && fin && fin < a.debut) return 0; // annulé avant de commencer
+  const debutMois = m + '-01', finMois = finDuMois(m);
+  const de = a.debut && a.debut > debutMois ? a.debut : debutMois;
+  const jusqua = fin && fin < finMois ? fin : finMois;
+  if (jusqua < de) return 0;
+  const jours = Math.round((Date.parse(jusqua + 'T12:00:00Z') - Date.parse(de + 'T12:00:00Z')) / 864e5) + 1;
+  return prixMensuel(a, de) * jours / joursDuMois(m);
+}
+/** Prix d'un mois d'abonnement à une date : grille, remise en % ou en euros (Archie : discount / discount_amount) jusqu'à sa date de fin. */
+export function prixMensuel(a, jour) {
+  let net = prixNetAu(prixBaseAu(a, jour), jour, a.remise, a.fin_remise);
+  if (a.remise_montant > 0 && (!a.fin_remise || jour <= a.fin_remise)) net = Math.max(0, net - a.remise_montant);
+  return net * (PAR_MOIS[a.unite] ?? 1);
+}
+
+// ------------------------------------------------------------------ calcul
+/**
+ * @param D { factures, avoirs, abonnements } (compactés)
+ * @param aujourdhui 'AAAA-MM-JJ'
+ */
+export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HORIZON_MOIS } = {}) {
+  const courant = moisDe(aujourdhui);
+  const MOIS = listeMois(premier, moisSuivant(courant, horizon));
+  const dansFenetre = new Set(MOIS);
+  const abos = (D.abonnements || []).map((a) => ({ ...a, cat: categorie(a, false), cle: (a.group_uuid || a.client || '?') + '|' + a.space }));
+  const aboParUuid = new Map(abos.map((a) => [a.uuid, a]));
+  // catégorie principale d'un client (son plus gros abonnement), pour les loyers facturés à la main
+  const catClient = new Map();
+  for (const a of [...abos].sort((x, y) => (x.prix_remise ?? x.prix ?? 0) - (y.prix_remise ?? y.prix ?? 0))) catClient.set(a.cle, a.cat);
+
+  const reel = {}, facture = {}, matrice = {}, facCli = {}, clients = new Map();
+  const ajouter = (T, m, bat, nat, v) => { ((T[m] ??= {})[bat] ??= {})[nat] = (T[m][bat][nat] || 0) + v; };
+  const client = (cle, nom, bat) => { if (!clients.has(cle)) clients.set(cle, { nom, bat, m: {} }); return clients.get(cle); };
+
+  function nature(ligne, cle, periode) {
+    const [type, , , , sub, libelle] = ligne;
+    if (type === 'subscription') return aboParUuid.get(sub)?.cat ?? categorie({ nom: libelle }, false);
+    // loyer saisi à la main (ligne libre ou « achat ») : le libellé nomme le contrat et donne la période
+    if (type !== 'booking' && periode.lue && RE_LOYER.test(libelle || '')) return categorie({ nom: libelle }, false);
+    if (TYPE_NATURE[type]) return TYPE_NATURE[type];
+    // ligne libre avec une période (« Du 01/03/2027 au 09/03/2027 »), pour un client qui a des abonnements : un loyer facturé à la main
+    if (periode.lue && catClient.has(cle)) return catClient.get(cle);
+    return 'autres_fact';
+  }
+  function compter(doc, ligne, periode, nat, signe) {
+    const bat = codeBat(doc.sp), cle = (doc.g || doc.c || '?') + '|' + doc.sp, montant = signe * ligne[1];
+    if (!montant) return;
+    const mDoc = moisDe(doc.d);
+    ajouter(facture, mDoc, bat, nat, montant);
+    const c = client(cle, doc.c, bat);
+    for (const [m, v] of Object.entries(ventiler(periode.debut, periode.fin, montant))) {
+      ajouter(reel, m, bat, nat, v);
+      (matrice[mDoc] ??= {})[m] = (matrice[mDoc]?.[m] || 0) + v;
+      if (ABO.has(nat)) ((facCli[cle] ??= {})[m] = (facCli[cle][m] || 0) + v);
+      if (dansFenetre.has(m)) (c.m[m] ??= [0, 0])[0] += v;
+    }
+  }
+
+  const alertes = [], lignesAbo = {};
+  const factures = (D.factures || []).filter((f) => f.d);
+  for (const f of factures) {
+    if (/draft/i.test(f.s)) {
+      const ht = f.l.filter((l) => !estDG(l)).reduce((s, l) => s + l[1], 0);
+      if (Math.abs(ht) >= 1) alertes.push({ type: 'brouillon', bat: codeBat(f.sp), client: f.c, date: f.d, ht: arrondi(ht) });
+      continue;
+    }
+    if (ignoree(f)) continue;
+    const cle = (f.g || f.c || '?') + '|' + f.sp;
+    for (const l of f.l) {
+      if (l[0] === 'subscription' && l[4] && l[2]) (lignesAbo[l[4]] ??= []).push(l);
+      if (estDG(l)) { if (l[0] !== 'deposit') alertes.push({ type: 'dg_libelle', bat: codeBat(f.sp), client: f.c, ref: f.r, date: f.d, ht: l[1], libelle: l[5] }); continue; }
+      const p = periodeDe(l, f.d);
+      compter(f, l, p, nature(l, cle, p), 1);
+    }
+  }
+  // avoirs : chaque ligne reprend la période et la nature de la ligne de la facture d'origine qu'elle annule
+  const credite = new Map();
+  for (const a of (D.avoirs || []).filter((x) => x.d && !ignoree(x))) {
+    const cle = (a.g || a.c || '?') + '|' + a.sp;
+    const orig = (a.ol || []).filter((l) => !estDG(l));
+    for (const l of a.l) {
+      if (estDG(l)) continue;
+      if (a.o) credite.set(a.sp + '|' + a.o, (credite.get(a.sp + '|' + a.o) || 0) + l[1]);
+      const meme = orig.find((o) => l[4] && o[4] === l[4]) || orig.find((o) => o[5] && o[5] === l[5] && o[0] === l[0]) || orig.find((o) => o[0] === l[0] && Math.abs(o[1] - l[1]) < 0.01);
+      // sans période sur la ligne d'origine : le jour de la facture annulée (un avoir de décembre sur un événement de novembre)
+      if (meme) { const p = periodeDe(meme, a.od || a.d); compter(a, [meme[0], l[1], meme[2], meme[3], meme[4], meme[5]], p, nature(meme, cle, p), -1); continue; }
+      const p = periodeDe(l, a.d);
+      compter(a, l, p, nature(l, cle, p), -1);
+    }
+  }
+
+  // remise échue encore facturée : Archie arrête la remise à sa date de fin ; une facture d'un mois postérieur au prix remisé est à vérifier
+  const explique = {};
+  const sansRemise = (a) => ({ ...a, remise: null, remise_montant: null });
+  for (const a of abos) {
+    if (!a.fin_remise || !(a.remise_montant > 0 || a.remise > 0)) continue;
+    const mois = [];
+    let manque = 0;
+    for (const l of (lignesAbo[a.uuid] || []).filter((x) => x[2] > a.fin_remise && x[3])) {
+      const j = Math.round((Date.parse(l[3] + 'T12:00:00Z') - Date.parse(l[2] + 'T12:00:00Z')) / 864e5) + 1;
+      if (j < 27 || j > 31) continue; // un mois entier
+      const plein = prixMensuel(sansRemise(a), l[2]), remise = prixMensuel({ ...a, fin_remise: null }, l[2]);
+      if (Math.abs(l[1] - remise) >= 1 || plein - l[1] < 1) continue;
+      const k = a.cle + '|' + moisDe(l[2]);
+      mois.push(moisDe(l[2])); manque += plein - l[1]; explique[k] = (explique[k] || 0) + plein - l[1];
+    }
+    if (mois.length && manque >= 50) alertes.push({ type: 'remise_echue', bat: codeBat(a.space), client: a.client, contrat: a.nom, fin_remise: a.fin_remise,
+      mois: mois.sort(), manque: arrondi(manque), prix: arrondi(prixMensuel(sansRemise(a), moisSuivant(courant) + '-01')) });
+  }
+
+  // estimé des abonnements, par client et par mois ; reste à facturer = estimé − déjà facturé (jamais négatif)
+  const estime = {}, restant = {};
+  const estCli = {};
+  for (const a of abos) {
+    for (const m of MOIS) {
+      const v = estimeAbonnement(a, m);
+      if (v <= 0) continue;
+      const e = ((estCli[a.cle] ??= {})[m] ??= { total: 0, parNat: {}, bat: codeBat(a.space), nom: a.client });
+      e.total += v; e.parNat[a.cat] = (e.parNat[a.cat] || 0) + v;
+    }
+  }
+  for (const [cle, parMois] of Object.entries(estCli)) {
+    for (const [m, e] of Object.entries(parMois)) {
+      ajouter(estime, m, e.bat, 'total', e.total);
+      const fac = facCli[cle]?.[m] || 0, manque = e.total - fac;
+      if (m < courant) {
+        const reste = manque - (explique[cle + '|' + m] || 0); // la part due à une remise échue est signalée à part
+        if (reste >= SEUIL_SANS_FACTURE.euros && reste >= SEUIL_SANS_FACTURE.part * e.total) {
+          alertes.push({ type: 'sans_facture', bat: e.bat, client: e.nom, mois: m, estime: arrondi(e.total), facture: arrondi(fac) });
+        }
+        continue;
+      }
+      const aFacturer = manque - (explique[cle + '|' + m] || 0); // mois déjà facturé au prix remisé : rien à attendre de plus
+      if (aFacturer <= 0.5) continue;
+      for (const [nat, v] of Object.entries(e.parNat)) ajouter(restant, m, e.bat, nat, aFacturer * v / e.total);
+      const c = client(cle, e.nom, e.bat);
+      if (dansFenetre.has(m)) (c.m[m] ??= [0, 0])[1] += aFacturer;
+    }
+  }
+
+  // factures en double : même client, même montant, même période, aucune des deux annulée par un avoir
+  const vus = new Map();
+  for (const f of factures) {
+    if (ignoree(f) || /draft/i.test(f.s)) continue;
+    const lignes = f.l.filter((l) => !estDG(l));
+    const ht = arrondi(lignes.reduce((s, l) => s + l[1], 0));
+    if (ht < 50 || (credite.get(f.sp + '|' + f.r) || 0) >= ht - 0.01) continue;
+    const p = lignes.length ? periodeDe(lignes[0], f.d) : { debut: f.d };
+    const k = [f.sp, f.g || f.c, ht, p.debut, lignes.map((l) => l[5]).sort().join('|')].join('#');
+    if (vus.has(k)) alertes.push({ type: 'doublon', bat: codeBat(f.sp), client: f.c, refs: [vus.get(k).r, f.r], dates: [vus.get(k).d, f.d], ht });
+    else vus.set(k, f);
+  }
+
+  // facturé d'avance à la fin de chaque mois (produits constatés d'avance) : documents datés jusqu'au mois, pour les mois suivants
+  const avance = {};
+  for (const m of MOIS) {
+    let s = 0;
+    for (const [mDoc, ligne] of Object.entries(matrice)) if (mDoc <= m) for (const [mv, v] of Object.entries(ligne)) if (mv > m) s += v;
+    avance[m] = arrondi(s);
+  }
+  // CA additionnel des mois à venir : moyenne des 3 derniers mois complets, par bâtiment et par nature
+  const derniers = [1, 2, 3].map((k) => moisSuivant(courant, -k));
+  const moyenne = {};
+  for (const m of derniers) for (const [bat, n] of Object.entries(reel[m] || {})) for (const [nat, v] of Object.entries(n)) {
+    if (!ABO.has(nat)) ((moyenne[bat] ??= {})[nat] = (moyenne[bat][nat] || 0) + v / 3);
+  }
+
+  const garder = (T) => Object.fromEntries(MOIS.filter((m) => T[m]).map((m) => [m, Object.fromEntries(Object.entries(T[m]).map(([b, n]) =>
+    [b, Object.fromEntries(Object.entries(n).map(([k, v]) => [k, arrondi(v)]).filter(([, v]) => v))]))]));
+  const listeClients = [...clients.values()].map((c) => ({ ...c, m: Object.fromEntries(Object.entries(c.m).map(([m, [r, e]]) => [m, [arrondi(r), arrondi(e)]]).filter(([, [r, e]]) => r || e)) }))
+    .filter((c) => Object.keys(c.m).length);
+  const ordre = { remise_echue: 0, sans_facture: 1, doublon: 2, brouillon: 3, dg_libelle: 4 };
+  alertes.sort((x, y) => ordre[x.type] - ordre[y.type] || String(y.mois || y.date || '').localeCompare(String(x.mois || x.date || '')));
+  return {
+    regle: REGLE_CA, aujourdhui, courant, mois: MOIS, natures: NATURES,
+    reel: garder(reel), facture: garder(facture), restant: garder(restant), estime: garder(estime),
+    avance, moyenne: Object.fromEntries(Object.entries(moyenne).map(([b, n]) => [b, Object.fromEntries(Object.entries(n).map(([k, v]) => [k, arrondi(v)]))])),
+    alertes, clients: listeClients,
+    lus: { factures: factures.length, avoirs: (D.avoirs || []).length, abonnements: abos.length },
+  };
+}
+
+// ------------------------------------------------------------------ lecture des totaux (pour l'affichage)
+const somme = (o, filtre) => Object.entries(o || {}).reduce((s, [k, v]) => s + (filtre(k) ? v : 0), 0);
+/** Total d'une table { mois: { bat: { nature: v } } } pour un mois, un bâtiment ('' = tous) et un ensemble de natures (null = toutes). */
+export function total(T, m, bat = '', natures = null) {
+  const parBat = T?.[m] || {};
+  return Object.entries(parBat).reduce((s, [b, n]) => s + (!bat || b === bat ? somme(n, (k) => !natures || natures.includes(k)) : 0), 0);
+}
+export const NATURES_ABO = NATURES.filter((n) => n[2] === 'abo').map((n) => n[0]);
+export const NATURES_ADD = NATURES.filter((n) => n[2] === 'add').map((n) => n[0]);
+/** Moyenne du CA additionnel (3 derniers mois) pour un bâtiment ('' = tous) et des natures. */
+export function totalMoyenne(moy, bat = '', natures = null) {
+  return Object.entries(moy || {}).reduce((s, [b, n]) => s + (!bat || b === bat ? somme(n, (k) => !natures || natures.includes(k)) : 0), 0);
+}

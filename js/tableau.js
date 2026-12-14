@@ -7,6 +7,7 @@
 import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261214-1';
 import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261207-1';
 import { installerRelances } from './relance-ui.js?v=20261207-1';
+import { calculerCA, REGLE_CA, DEBUT_LECTURE, NATURES, NATURES_ABO, NATURES_ADD, total as totalCA, totalMoyenne, moisSuivant } from './ca.js?v=20261214-1';
 
 const C = window.CONFIG || {};
 const $ = (s) => document.querySelector(s);
@@ -23,6 +24,7 @@ const AUTO_MIN = 10; // minutes entre deux relectures automatiques d'Archie
 const ONGLETS = [
   { id: 'revalo', titre: 'Revalorisation 3 %' },
   { id: 'recouvrement', titre: 'Recouvrement' },
+  { id: 'ca', titre: 'CA' },
   { id: 'occupation', titre: 'Occupation' },
   { id: 'clients', titre: 'Clients' },
   { id: 'plan', titre: 'Plan' },
@@ -49,6 +51,8 @@ let PLANS = null, PLAN_BAT = BAT !== 'tous' ? BAT : 'TB1', PLAN_CHOIX = null, PL
 const CLI_OUVERTS = new Set(); // fiches clients dépliées
 const OCC_PERIME_H = 12; // l'instantané est recalculé à l'ouverture s'il a plus de 12 heures
 const OUVERTS = new Set();
+let CA = null; // { inst: { calcule_le, par, donnees }, chargement, maj, progression, erreur, erreurMaj }
+let CA_VUE = 'prestation', CA_PER = 'glissant', CA_MOIS = null, CA_Q = ''; // mois de prestation ou facturé ; période affichée ; mois du détail par client
 
 // ---------------------------------------------------------------------------- relances (mêmes fenêtres que l'outil de Patrick)
 // Tout le monde voit la même liste et les mêmes boutons (demande de Charles, 04/12/2026). Avec un compte autorisé de l'outil
@@ -182,6 +186,7 @@ function entrer(prenom) {
   rendu();
   demarrerRecouvrement();
   demarrerOccupation();
+  demarrerCA();
   chargerRegles();
   chargerPlans();
 }
@@ -225,6 +230,7 @@ function nav() {
     occupation: T ? pct(T.surface_occupee, T.surface) : null,
     clients: K ? K.length : null,
     plan: null,
+    ca: null,
   };
   $('#nav').innerHTML = ONGLETS.map((o) => `<a class="${ONGLET === o.id ? 'on' : ''}" href="#${o.id}">${esc(o.titre)}${nb[o.id] != null && nb[o.id] !== 0
     ? ` <span class="nb ${o.id === 'revalo' || o.id === 'recouvrement' ? 'alerte' : ''}">${esc(nb[o.id])}</span>` : ''}</a>`).join('');
@@ -256,8 +262,8 @@ function rendu() {
   if (!PRENOM) return;
   nav();
   const m = $('#main');
-  const defilement = window.scrollY, actif = document.activeElement?.id, curseur = ['q', 'oq', 'cq', 'rq', 'pq'].includes(actif) ? document.activeElement.selectionStart : null;
-  const vues = { recouvrement: [vueRecouvrement, lignes, 'q', (v) => (Q = v)], occupation: [vueOccupation, lignesBureaux, 'oq', (v) => (OCC_Q = v)], clients: [vueClients, lignesClients, 'cq', (v) => (CLI_Q = v)], revalo: [vueRevalo, lignesRevaloTable, 'rq', (v) => (RV_Q = v)], plan: [vuePlan, null, 'pq', (v) => { PLAN_Q = v; surlignerPlan(); }] };
+  const defilement = window.scrollY, actif = document.activeElement?.id, curseur = ['q', 'oq', 'cq', 'rq', 'pq', 'kq'].includes(actif) ? document.activeElement.selectionStart : null;
+  const vues = { recouvrement: [vueRecouvrement, lignes, 'q', (v) => (Q = v)], occupation: [vueOccupation, lignesBureaux, 'oq', (v) => (OCC_Q = v)], clients: [vueClients, lignesClients, 'cq', (v) => (CLI_Q = v)], revalo: [vueRevalo, lignesRevaloTable, 'rq', (v) => (RV_Q = v)], ca: [vueCA, lignesClientsCA, 'kq', (v) => (CA_Q = v)], plan: [vuePlan, null, 'pq', (v) => { PLAN_Q = v; surlignerPlan(); }] };
   const [vue, remplir, idq, poser] = vues[ONGLET] || vues.recouvrement;
   document.body.classList.toggle('large', vue === vueRecouvrement);
   m.innerHTML = vue();
@@ -399,6 +405,7 @@ const FILTRES = {
   CLI_ETAT: [(v) => (CLI_ETAT = v), () => rendu()],
   RV_STATUT: [(v) => (RV_STATUT = v), () => lignesRevaloTable()], RV_CAT: [(v) => (RV_CAT = v), () => lignesRevaloTable()],
   PLAN_STATUT: [(v) => (PLAN_STATUT = v), () => surlignerPlan()],
+  CA_VUE: [(v) => (CA_VUE = v), () => rendu()], CA_PER: [(v) => (CA_PER = v), () => rendu()], CA_MOIS: [(v) => (CA_MOIS = v), () => lignesClientsCA()],
 };
 document.addEventListener('change', (e) => {
   const s = e.target.closest('select[data-f]'); if (!s || !FILTRES[s.dataset.f]) return;
@@ -406,7 +413,7 @@ document.addEventListener('change', (e) => {
   poser(s.value); s.classList.toggle('actif', s.selectedIndex > 0); rafraichir();
 });
 document.addEventListener('click', (e) => {
-  const t = e.target.closest('#b-actualiser, #b-occ-actualiser, [data-fiche], [data-pbat], [data-pz], #b-fermer-detail, #b-partis, [data-niv]');
+  const t = e.target.closest('#b-ca-actualiser, #b-ca-tout, #b-ca-export, #b-actualiser, #b-occ-actualiser, [data-fiche], [data-pbat], [data-pz], #b-fermer-detail, #b-partis, [data-niv]');
   if (!t) return;
   if (t.id === 'b-partis') { VOIR_PARTIS = !VOIR_PARTIS; rendu(); return; }
   if (t.dataset.niv) { NIV_F = NIV_F === t.dataset.niv ? 'tous' : t.dataset.niv; rendu(); return; }
@@ -416,6 +423,9 @@ document.addEventListener('click', (e) => {
   if (t.dataset.fiche) { const k = t.dataset.fiche; if (CLI_OUVERTS.has(k)) CLI_OUVERTS.delete(k); else CLI_OUVERTS.add(k); lignesClients(); }
   else if (t.id === 'b-actualiser') actualiser();
   else if (t.id === 'b-occ-actualiser') actualiserOccupation();
+  else if (t.id === 'b-ca-actualiser') actualiserCA(false);
+  else if (t.id === 'b-ca-tout') actualiserCA(true);
+  else if (t.id === 'b-ca-export') exporterCA();
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && $('#mbg').classList.contains('show')) { fermerFenetre(); return; }
@@ -427,7 +437,7 @@ document.addEventListener('toggle', (e) => {
 }, true);
 window.addEventListener('hashchange', () => {
   const h = location.hash.slice(1);
-  if (ONGLETS.some((o) => o.id === h)) { ONGLET = h; window.scrollTo(0, 0); rendu(); }
+  if (ONGLETS.some((o) => o.id === h)) { ONGLET = h; window.scrollTo(0, 0); rendu(); if (h === 'ca') caSiPerime(); }
 });
 $('#b-out').addEventListener('click', async () => {
   try { await appel('sortir'); } catch { /* jeton déjà invalide */ }
@@ -920,4 +930,204 @@ function afficherChoixPlan() {
     <dl>${ligne('Client', s.client ? esc(s.client) : '')}${ligne('Loyer HT', s.loyer != null ? eur(s.loyer) + ' / mois' : '')}${ligne('Surface', s.surface ? m2(s.surface) : '')}${ligne('Postes', s.postes ? String(s.postes) : '')}
       ${ligne('Fin du contrat', s.fin ? dfr(s.fin) : '')}${ligne('Ensuite', s.prochain ? `${esc(s.prochain.client)} le ${dfr(s.prochain.debut)}` : '')}
       ${ligne('Revalorisation', rv ? `${esc(RV_STATUTS[rv.statut])}${rv.prochaine ? ` · ${dfr(rv.prochaine.date)} +${rv.prochaine.pct} %` : rv.anniversaire ? ` · anniversaire le ${dfr(rv.anniversaire)}` : ''}` : '')}</dl></div>`;
+}
+
+// ---------------------------------------------------------------------------- chiffre d'affaires (demande de Caroline, 14/12/2026)
+// Réel au jour le jour (factures et avoirs Archie, HT, hors dépôts de garantie, rangés dans le mois qu'ils couvrent) et estimé
+// des mois à venir (abonnements). Lire Archie est lent : les factures sont gardées en base, réduites ; chaque mise à jour ne relit
+// que les factures des deux derniers mois (et tous les avoirs), une fois par jour à l'ouverture de l'onglet.
+const MOIS_NOMS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const nomMois = (m, court = false) => { const n = MOIS_NOMS[+m.slice(5, 7) - 1]; return court ? `${n.slice(0, 4).replace(/\.$/, '')}${n.length > 4 ? '.' : ''} ${m.slice(2, 4)}` : `${n} ${m.slice(0, 4)}`; };
+const jourDe = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date(iso));
+const caPerime = (inst) => !inst?.donnees || inst.donnees.regle !== REGLE_CA || jourDe(inst.calcule_le) < aujourdhuiParis();
+
+async function demarrerCA() {
+  CA = { inst: null, chargement: true, maj: false };
+  const etat = CA;
+  try { etat.inst = await appel('ca'); } catch (e) { if (sessionPerdue(e)) return; etat.erreur = e.message; }
+  if (CA !== etat) return;
+  etat.chargement = false;
+  if (ONGLET === 'ca') { rendu(); caSiPerime(); }
+}
+/** Mise à jour automatique : une fois par jour, à l'ouverture de l'onglet. */
+function caSiPerime() { if (CA && !CA.chargement && !CA.maj && !CA.erreur && caPerime(CA.inst)) actualiserCA(!CA.inst?.donnees); }
+
+/** Relit Archie (tout depuis décembre 2025, ou les deux derniers mois), garde les documents, recalcule et enregistre. */
+async function actualiserCA(tout) {
+  const etat = CA;
+  if (!etat || etat.maj) return;
+  etat.maj = true; etat.erreurMaj = null;
+  const auj = aujourdhuiParis();
+  const depuis = tout ? DEBUT_LECTURE : moisSuivant(auj.slice(0, 7), -1) + '-01';
+  let appels = 0, nf = 0, na = 0;
+  const abonnements = [];
+  const maj = (t) => { etat.progression = t || `${appels} lecture${appels > 1 ? 's' : ''} · ${nf} factures · ${na} avoirs`; const e = $('#occ-progression'); if (e) e.textContent = etat.progression; };
+  rendu();
+  try {
+    await Promise.all(BATIMENTS.map(async (B) => {
+      const lire = async (lot, extra = {}) => {
+        const out = []; let curseur = null;
+        do { const r = await appel('occupation_lot', { space: B.space, lot, curseur, ...extra }); out.push(...r.items); curseur = r.curseur; appels++; maj(); } while (curseur);
+        return out;
+      };
+      abonnements.push(...await lire('abonnements'));
+      const avoirs = await lire('ca_avoirs', { depuis: DEBUT_LECTURE }); na += avoirs.length;
+      const factures = await lire('ca_factures', { depuis }); nf += factures.length;
+      maj();
+      await appel('ca_remplacer', { space: B.space, genre: 'avoir', depuis: DEBUT_LECTURE, docs: avoirs.filter((x) => x.u) });
+      await appel('ca_remplacer', { space: B.space, genre: 'facture', depuis, docs: factures.filter((x) => x.u) });
+    }));
+    maj('Calcul…');
+    const { docs } = await appel('ca_documents');
+    const D = { factures: docs.filter((d) => d.genre === 'facture').map((d) => d.donnees), avoirs: docs.filter((d) => d.genre === 'avoir').map((d) => d.donnees), abonnements };
+    const donnees = calculerCA(D, auj);
+    donnees.relu_depuis = depuis;
+    await appel('ca_enregistrer', { donnees });
+    if (CA !== etat) return;
+    etat.inst = { calcule_le: new Date().toISOString(), par: PRENOM, donnees };
+  } catch (e) {
+    if (sessionPerdue(e)) return;
+    etat.erreurMaj = e.message;
+  }
+  etat.maj = false; etat.progression = '';
+  if (CA === etat && ONGLET === 'ca') rendu();
+}
+
+const batCA = () => (BAT === 'tous' ? '' : BAT);
+/** Montant d'une cellule du tableau : mois passés = réel ; mois en cours = réel + reste à facturer ; mois à venir = estimé. */
+function celluleCA(R, m, natures) {
+  const b = batCA();
+  if (CA_VUE === 'facture') return m <= R.courant ? totalCA(R.facture, m, b, natures) : null;
+  const reel = totalCA(R.reel, m, b, natures);
+  if (m < R.courant) return reel;
+  const abo = natures.filter((n) => NATURES_ABO.includes(n)), add = natures.filter((n) => NATURES_ADD.includes(n));
+  let v = totalCA(R.reel, m, b, abo) + totalCA(R.restant, m, b, abo);
+  // CA additionnel (salles, impressions…) : facturé en fin de mois ; en cours et à venir, au moins la moyenne des 3 derniers mois
+  if (add.length) v += Math.max(totalCA(R.reel, m, b, add), totalMoyenne(R.moyenne, b, add));
+  return v;
+}
+function moisAffiches(R) {
+  if (CA_PER === 'glissant') return R.mois.filter((m) => m >= moisSuivant(R.courant, -6) && m <= moisSuivant(R.courant, 6));
+  return R.mois.filter((m) => m.startsWith(CA_PER));
+}
+function optionsPeriodeCA(R) {
+  const ans = [...new Set(R.mois.map((m) => m.slice(0, 4)))];
+  return [['glissant', '6 mois passés et 6 à venir'], ...ans.map((a) => [a, `Année ${a}`])];
+}
+const TYPES_ALERTE = {
+  remise_echue: ['Remises échues encore facturées', 'la remise est finie dans Archie, mais les factures gardent le prix remisé : date de fin à vérifier'],
+  sans_facture: ['Facturé moins que le contrat', 'abonnement en cours dans Archie, rien ou moins facturé pour ces mois'],
+  doublon: ['Factures en double', 'même client, même montant, même période, aucune annulée par un avoir'],
+  brouillon: ['Brouillons non émis', 'factures restées en brouillon dans Archie (non comptées)'],
+  dg_libelle: ['Dépôts de garantie dans une ligne libre', 'exclus du CA ; à saisir comme dépôt dans Archie'],
+};
+
+function vueCA() {
+  if (!CA || (CA.chargement && !CA.inst)) return attente();
+  const I = CA.inst, R = I?.donnees;
+  let h = tete('Chiffre d\'affaires', 'Réel tiré des factures et avoirs Archie (HT, hors dépôts de garantie), estimé des mois à venir d\'après les abonnements.',
+    fraicheur(I?.calcule_le, CA.maj, CA.erreurMaj, 'b-ca-actualiser', CA.progression));
+  if (CA.erreur && !R) return h + `<div class="empty">Chargement impossible : ${esc(CA.erreur)}</div>`;
+  if (!R || R.regle !== REGLE_CA) return h + `<div class="empty">${CA.maj ? 'Première lecture des factures Archie depuis décembre 2025 : quelques minutes…' : 'Calcul à faire : cliquez sur « Actualiser ».'}</div>`;
+  const b = batCA(), c = R.courant, suivant = moisSuivant(c);
+  const TOUT = [...NATURES_ABO, ...NATURES_ADD];
+  const reelC = totalCA(R.reel, c, b), resteC = totalCA(R.restant, c, b), atterrissage = celluleCA(R, c, TOUT), estS = celluleCA(R, suivant, TOUT);
+  h += kpis([
+    { l: `CA de ${nomMois(c)} (estimé)`, v: eur0(atterrissage), s: `dont ${eur0(reelC)} déjà facturés` },
+    { l: 'Reste à facturer', v: eur0(resteC), s: `abonnements de ${MOIS_NOMS[+c.slice(5, 7) - 1]} sans facture` },
+    { l: `Estimé ${nomMois(suivant)}`, v: eur0(estS), s: 'abonnements + additionnel moyen' },
+    { l: 'Facturé d\'avance', v: eur0(R.avance?.[c] || 0), s: 'pour les mois suivants (tous bâtiments)' },
+  ]);
+
+  const MS = moisAffiches(R);
+  const lignesNat = NATURES.filter(([k]) => MS.some((m) => Math.abs(celluleCA(R, m, [k]) || 0) >= 0.5));
+  const cl = (m) => (CA_VUE === 'facture' ? '' : m === c ? 'cours' : m > c ? 'est' : '');
+  const cellule = (m, nats, gras = false) => { const v = celluleCA(R, m, nats); return `<td class="num ${cl(m)} ${gras ? 'g' : ''}">${v == null ? '' : Math.abs(v) < 0.5 ? '–' : eur0(v)}</td>`; };
+  const ligne = (titre, nats, classe = '') => `<tr class="${classe}"><td>${titre}</td>${MS.map((m) => cellule(m, nats, !!classe)).join('')}</tr>`;
+  const info = (titre, f) => `<tr class="info"><td>${titre}</td>${MS.map((m) => { const v = f(m); return `<td class="num">${v == null ? '' : Math.abs(v) < 0.5 ? '–' : eur0(v)}</td>`; }).join('')}</tr>`;
+  h += `<div class="section"><h2>Mois par mois</h2><div class="filtres">
+    ${choix('BAT', BAT, OPT_BATS())}
+    ${choix('CA_VUE', CA_VUE, [['prestation', 'Par mois de prestation'], ['facture', 'Par date de facture (comptabilité)']])}
+    ${choix('CA_PER', CA_PER, optionsPeriodeCA(R))}
+    <span class="compte-res"><button class="lienbtn" id="b-ca-export">Exporter pour Excel</button></span></div>
+    <div class="tablewrap"><table class="synth ca"><thead><tr><th></th>${MS.map((m) => `<th class="num ${cl(m)}">${esc(nomMois(m, true))}${m === c ? '<div class="sub">en cours</div>' : ''}</th>`).join('')}</tr></thead><tbody>
+    ${lignesNat.filter(([k]) => NATURES_ABO.includes(k)).map(([k, t]) => ligne(esc(t), [k])).join('')}
+    ${ligne('Abonnements', NATURES_ABO, 'sous')}
+    ${lignesNat.filter(([k]) => NATURES_ADD.includes(k)).map(([k, t]) => ligne(esc(t), [k])).join('')}
+    ${ligne('CA additionnel', NATURES_ADD, 'sous')}
+    ${ligne('Total', [...NATURES_ABO, ...NATURES_ADD], 'total')}
+    ${CA_VUE === 'prestation' ? info('dont reste à facturer', (m) => (m >= c ? totalCA(R.restant, m, b) : null))
+      + info('Facturé dans le mois', (m) => (m <= c ? totalCA(R.facture, m, b) : null))
+      + (b ? '' : info('Facturé d\'avance en fin de mois', (m) => (m <= c ? R.avance?.[m] ?? null : null))) : ''}
+    </tbody></table></div>
+    <p class="note">${CA_VUE === 'facture'
+      ? 'Factures datées du mois moins avoirs datés du mois : le chiffre de la comptabilité. Un loyer facturé d\'avance compte le mois de sa facture.'
+      : `Mois passés : réel. Mois en cours : réel plus reste à facturer (abonnements) et CA additionnel au moins égal à la moyenne. Mois à venir (en gris) : déjà facturé, plus abonnements à venir, plus CA additionnel moyen des 3 derniers mois${R.moyenne ? ` (${eur0(totalMoyenne(R.moyenne, b))} par mois)` : ''}.`}
+      Lu dans Archie : ${R.lus.factures} factures, ${R.lus.avoirs} avoirs, ${R.lus.abonnements} abonnements, depuis le ${dfr(DEBUT_LECTURE)}.</p></div>`;
+
+  // points à vérifier
+  const A = (R.alertes || []).filter((a) => dansBat(a.bat));
+  if (A.length) {
+    h += `<details class="pli" data-c="ca-alertes" ${OUVERTS.has('ca-alertes') ? 'open' : ''}><summary>Points à vérifier</summary><div>`;
+    for (const [type, [titre, expl]] of Object.entries(TYPES_ALERTE)) {
+      const L = A.filter((a) => a.type === type); if (!L.length) continue;
+      let lignes;
+      if (type === 'sans_facture') { // une ligne par client : les mois concernés et l'écart cumulé
+        const G = new Map();
+        for (const a of L) { const k = a.bat + '|' + a.client; const g = G.get(k) || { ...a, mois: [], ecart: 0, estime: 0, facture: 0 }; g.mois.push(a.mois); g.ecart += a.estime - a.facture; g.estime += a.estime; g.facture += a.facture; G.set(k, g); }
+        lignes = [...G.values()].sort((x, y) => y.ecart - x.ecart).map((g) => `<tr><td><b>${esc(g.client)}</b> <span class="sub">${esc(g.bat)}</span></td>
+          <td>${esc(g.mois.sort().map((m) => nomMois(m, true)).join(', '))}</td><td class="sub">contrat ${eur0(g.estime)} · facturé ${eur0(g.facture)}</td><td class="num">${eur0(g.ecart)}</td></tr>`);
+      } else lignes = L.map((a) => `<tr>
+        <td><b>${esc(a.client)}</b> <span class="sub">${esc(a.bat)}</span></td>
+        <td>${type === 'remise_echue' ? `${esc(a.contrat)} <span class="sub">remise finie le ${dfr(a.fin_remise)}</span>` : esc(dfr(a.date || a.dates?.[1]))}</td>
+        <td>${type === 'remise_echue' ? `facturé au prix remisé : ${esc(a.mois.map((m) => nomMois(m, true)).join(', '))} <span class="sub">· prix plein ${eur0(a.prix)} par mois</span>`
+          : type === 'doublon' ? `${esc(a.refs.join(' et '))} <span class="sub">${esc(a.dates.map(dfr).join(' / '))}</span>` : esc(a.ref || a.libelle || '')}</td>
+        <td class="num">${type === 'remise_echue' ? eur0(a.manque) : eur0(a.ht)}</td></tr>`);
+      h += `<h3 class="h3">${esc(titre)} <span class="sub">${lignes.length} · ${esc(expl)}</span></h3><div class="tablewrap"><table class="synth"><tbody>${lignes.slice(0, 200).join('')}</tbody></table></div>`;
+    }
+    h += `</div></details>`;
+  }
+
+  // par client, pour un mois
+  const moisCli = R.mois.filter((m) => m <= moisSuivant(c, 3));
+  if (!CA_MOIS || !moisCli.includes(CA_MOIS)) CA_MOIS = c;
+  h += `<div class="section"><h2>Par client</h2><div class="filtres">
+    <input class="search" id="kq" placeholder="Client…" value="${esc(CA_Q)}">
+    ${choix('CA_MOIS', CA_MOIS, [...moisCli].reverse().map((m) => [m, nomMois(m) + (m === c ? ' (en cours)' : '')]))}
+    <span class="compte-res" id="ca-compte"></span></div>
+    <div class="tablewrap"><table><thead><tr><th>Client</th><th>Bât.</th><th class="num">Facturé pour le mois</th><th class="num">Reste à facturer</th><th class="num">Total</th></tr></thead><tbody id="kclients"></tbody></table></div></div>`;
+  h += `<details class="pli"><summary>Relire toutes les factures <span class="sub">depuis décembre 2025, si une ancienne facture a été modifiée dans Archie (quelques minutes)</span></summary><div>
+    <button class="btn" id="b-ca-tout" ${CA.maj ? 'disabled' : ''}>Tout relire</button>${R.relu_depuis ? ` <span class="sub">Dernière lecture : factures depuis le ${dfr(R.relu_depuis)}.</span>` : ''}</div></details>`;
+  return h + '<div style="height:60px"></div>';
+}
+
+function lignesClientsCA() {
+  const R = CA?.inst?.donnees; if (!R || !$('#kclients')) return;
+  const q = CA_Q.trim().toLowerCase(), m = CA_MOIS;
+  const L = (R.clients || []).filter((x) => dansBat(x.bat) && x.m[m] && (!q || String(x.nom).toLowerCase().includes(q)))
+    .map((x) => ({ ...x, r: x.m[m][0], e: x.m[m][1] })).sort((a, b) => (b.r + b.e) - (a.r + a.e));
+  const tot = L.reduce((s, x) => s + x.r + x.e, 0);
+  $('#ca-compte').textContent = `${L.length} client${L.length > 1 ? 's' : ''} · ${eur0(tot)}`;
+  $('#kclients').innerHTML = L.length ? L.slice(0, 400).map((x) => `<tr><td><b>${esc(x.nom)}</b></td><td>${esc(x.bat)}</td>
+    <td class="num ${x.r < 0 ? 'neg' : ''}">${Math.abs(x.r) >= 0.5 ? eur(x.r) : '–'}</td><td class="num">${x.e >= 0.5 ? eur(x.e) : '–'}</td><td class="num"><b>${eur(x.r + x.e)}</b></td></tr>`).join('')
+    : '<tr><td colspan="5" class="empty">Aucun client pour ce mois.</td></tr>';
+}
+
+/** Tableau mois par mois (tous les mois calculés) en CSV pour Excel : séparateur « ; », virgule décimale, BOM UTF-8. */
+function exporterCA() {
+  const R = CA?.inst?.donnees; if (!R) return;
+  const b = batCA(), MS = R.mois, n = (v) => (v == null ? '' : (Math.round(v * 100) / 100).toFixed(2).replace('.', ','));
+  const L = [[`CA The Bureau · ${b || 'tous les bâtiments'} · ${CA_VUE === 'facture' ? 'par date de facture' : 'par mois de prestation'} · calculé le ${quand(new Date(CA.inst.calcule_le))}`],
+    ['', ...MS.map((m) => nomMois(m) + (CA_VUE === 'prestation' ? (m < R.courant ? ' (réel)' : m === R.courant ? ' (en cours)' : ' (estimé)') : ''))]];
+  for (const [k, t] of NATURES) L.push([t, ...MS.map((m) => n(celluleCA(R, m, [k])))]);
+  L.push(['Abonnements', ...MS.map((m) => n(celluleCA(R, m, NATURES_ABO)))], ['CA additionnel', ...MS.map((m) => n(celluleCA(R, m, NATURES_ADD)))], ['Total', ...MS.map((m) => n(celluleCA(R, m, [...NATURES_ABO, ...NATURES_ADD])))]);
+  if (CA_VUE === 'prestation') {
+    L.push(['dont reste à facturer', ...MS.map((m) => n(m >= R.courant ? totalCA(R.restant, m, b) : null))]);
+    L.push(['Facturé dans le mois', ...MS.map((m) => n(m <= R.courant ? totalCA(R.facture, m, b) : null))]);
+  }
+  const csv = '\ufeff' + L.map((l) => l.map((x) => (/[;"\n]/.test(String(x)) ? `"${String(x).replace(/"/g, '""')}"` : x)).join(';')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `CA The Bureau ${b || 'TB1-TB4'} ${aujourdhuiParis()}.csv`;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }

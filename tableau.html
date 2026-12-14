@@ -100,6 +100,14 @@ td.c-client{min-width:210px}
 .nouveau-prix{color:var(--blue);background:var(--blue-l);padding:2px 6px;border-radius:6px}
 table.synth td,table.synth th{padding:8px 10px;white-space:nowrap}
 table.synth tr.total td{font-weight:700;border-top:1px solid var(--ink2);border-bottom:none}
+/* chiffre d'affaires : mois en cours en gras, mois à venir (estimés) en gris */
+table.ca td.est,table.ca th.est{color:var(--mute);font-style:italic}
+table.ca td.cours,table.ca th.cours{background:var(--soft)}
+table.ca tr.sous td{font-weight:650;border-top:1px solid var(--line)}
+table.ca tr.info td{font-size:12px;color:var(--mute);border-bottom:none;padding-top:4px;padding-bottom:4px}
+table.ca td:first-child{position:sticky;left:0;background:#fff}
+table.ca tr.info td:first-child{background:#fff}
+.h3{font-size:13.5px;font-weight:650;margin:14px 0 6px}
 .empty{padding:36px;text-align:center;color:var(--mute)}
 .note{color:var(--faint);font-size:12.5px;margin:10px 0 0;max-width:760px}
 .alerte-l{color:var(--orange);font-size:12.5px;margin:8px 0}
@@ -302,6 +310,6 @@ svg.plan text{pointer-events:none;font-family:inherit}
 
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
-<script type="module" src="js/tableau.js?v=20261214-1"></script>
+<script type="module" src="js/tableau.js?v=20261214-2"></script>
 </body>
 </html>
