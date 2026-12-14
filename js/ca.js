@@ -4,7 +4,7 @@
 //   Facturé du mois : factures datées du mois moins avoirs datés du mois (la vue comptable de Patrick).
 //   Reste à facturer / estimé : abonnements en cours et à venir (prix de la grille, remise et sa date de fin), moins ce qui est déjà
 //   facturé pour ce client et ce mois (les loyers facturés à la main, sans lien avec l'abonnement, sont ainsi comptés une seule fois).
-//   CA additionnel des mois à venir : moyenne des 3 derniers mois complets, affichée à part.
+//   CA additionnel : jamais estimé (seulement le facturé) ; la moyenne des 3 derniers mois reste calculée mais n'est plus affichée.
 import { BATIMENTS, categorie, prixNetAu } from './occupation.js?v=20261214-1';
 
 export const REGLE_CA = 2; // version du calcul : un instantané plus ancien est recalculé (2 : « De … à … », espaces dans les dates, avoirs par type de ligne, frais d'installation en ligne libre)

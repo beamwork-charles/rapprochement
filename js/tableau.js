@@ -7,7 +7,7 @@
 import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261214-1';
 import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261207-1';
 import { installerRelances } from './relance-ui.js?v=20261207-1';
-import { calculerCA, REGLE_CA, DEBUT_LECTURE, NATURES, NATURES_ABO, NATURES_ADD, total as totalCA, totalMoyenne, moisSuivant } from './ca.js?v=20261214-5';
+import { calculerCA, REGLE_CA, DEBUT_LECTURE, NATURES, NATURES_ABO, NATURES_ADD, total as totalCA, moisSuivant } from './ca.js?v=20261214-7';
 
 const C = window.CONFIG || {};
 const $ = (s) => document.querySelector(s);
@@ -994,15 +994,15 @@ async function actualiserCA(tout) {
 }
 
 const batCA = () => (BAT === 'tous' ? '' : BAT);
-/** Montant d'une cellule du tableau : mois passés = réel ; mois en cours = réel + reste à facturer ; mois à venir = estimé. */
+/** Montant d'une cellule du tableau : mois passés = réel ; mois en cours et à venir = réel + abonnements pas encore facturés (CA additionnel : seulement le facturé). */
 function celluleCA(R, m, natures) {
   const b = batCA();
   const reel = totalCA(R.reel, m, b, natures);
   if (m < R.courant) return reel;
   const abo = natures.filter((n) => NATURES_ABO.includes(n)), add = natures.filter((n) => NATURES_ADD.includes(n));
   let v = totalCA(R.reel, m, b, abo) + totalCA(R.restant, m, b, abo);
-  // CA additionnel (salles, impressions…) : facturé en fin de mois ; en cours et à venir, au moins la moyenne des 3 derniers mois
-  if (add.length) v += Math.max(totalCA(R.reel, m, b, add), totalMoyenne(R.moyenne, b, add));
+  // CA additionnel (salles, impressions…) : pas d'estimation (demande de Charles, 14/12/2026) ; seulement ce qui est déjà facturé
+  if (add.length) v += totalCA(R.reel, m, b, add);
   return v;
 }
 function moisAffiches(R) {
@@ -1035,7 +1035,7 @@ function vueCA() {
     { l: `CA de ${nomMois(precedent)}`, v: eur0(celluleCA(R, precedent, TOUT)), s: 'réel, mois terminé' },
     { l: `CA de ${nomMois(c)} (estimé)`, v: eur0(atterrissage), s: `dont ${eur0(reelC)} facturés pour ${MOIS_NOMS[+c.slice(5, 7) - 1]}` },
     { l: `Reste à facturer pour ${MOIS_NOMS[+c.slice(5, 7) - 1]}`, v: eur0(resteC), s: 'abonnements pas encore facturés' },
-    { l: `Estimé ${nomMois(suivant)}`, v: eur0(estS), s: 'abonnements + additionnel moyen' },
+    { l: `Estimé ${nomMois(suivant)}`, v: eur0(estS), s: 'abonnements, sans CA additionnel' },
   ]);
 
   const MS = moisAffiches(R);
@@ -1057,7 +1057,7 @@ function vueCA() {
     ${info('dont reste à facturer', (m) => (m >= c ? totalCA(R.restant, m, b) : null))}
     </tbody></table></div>
     <p class="note">Chaque ligne de facture et chaque avoir compte dans le mois de prestation qu'il couvre, quelle que soit la date de la facture (un loyer de janvier facturé le 31/12 compte en janvier ; une ligne sur plusieurs mois est répartie au prorata des jours).
-      Mois passés : réel. Mois en cours : déjà facturé pour ce mois, plus abonnements pas encore facturés, plus CA additionnel au moins égal à la moyenne. Mois à venir (en gris) : déjà facturé pour ces mois, plus abonnements à venir, plus CA additionnel moyen des 3 derniers mois${R.moyenne ? ` (${eur0(totalMoyenne(R.moyenne, b))} par mois)` : ''}.
+      Mois passés : réel. Mois en cours et mois à venir (en gris) : déjà facturé pour ces mois, plus abonnements pas encore facturés. Le CA additionnel (salles, événements, services, impressions, frais) n'est pas estimé : seul ce qui est déjà facturé est compté.
       Lu dans Archie : ${R.lus.factures} factures, ${R.lus.avoirs} avoirs, ${R.lus.abonnements} abonnements, depuis le ${dfr(DEBUT_LECTURE)}.</p></div>`;
 
   // points à vérifier
