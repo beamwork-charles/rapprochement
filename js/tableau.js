@@ -52,7 +52,7 @@ const CLI_OUVERTS = new Set(); // fiches clients dépliées
 const OCC_PERIME_H = 12; // l'instantané est recalculé à l'ouverture s'il a plus de 12 heures
 const OUVERTS = new Set();
 let CA = null; // { inst: { calcule_le, par, donnees }, chargement, maj, progression, erreur, erreurMaj }
-let CA_VUE = 'prestation', CA_PER = 'glissant', CA_MOIS = null, CA_Q = ''; // mois de prestation ou facturé ; période affichée ; mois du détail par client
+let CA_PER = 'glissant', CA_MOIS = null, CA_Q = ''; // période affichée ; mois du détail par client
 
 // ---------------------------------------------------------------------------- relances (mêmes fenêtres que l'outil de Patrick)
 // Tout le monde voit la même liste et les mêmes boutons (demande de Charles, 04/12/2026). Avec un compte autorisé de l'outil
@@ -405,7 +405,7 @@ const FILTRES = {
   CLI_ETAT: [(v) => (CLI_ETAT = v), () => rendu()],
   RV_STATUT: [(v) => (RV_STATUT = v), () => lignesRevaloTable()], RV_CAT: [(v) => (RV_CAT = v), () => lignesRevaloTable()],
   PLAN_STATUT: [(v) => (PLAN_STATUT = v), () => surlignerPlan()],
-  CA_VUE: [(v) => (CA_VUE = v), () => rendu()], CA_PER: [(v) => (CA_PER = v), () => rendu()], CA_MOIS: [(v) => (CA_MOIS = v), () => lignesClientsCA()],
+  CA_PER: [(v) => (CA_PER = v), () => rendu()], CA_MOIS: [(v) => (CA_MOIS = v), () => lignesClientsCA()],
 };
 document.addEventListener('change', (e) => {
   const s = e.target.closest('select[data-f]'); if (!s || !FILTRES[s.dataset.f]) return;
@@ -997,7 +997,6 @@ const batCA = () => (BAT === 'tous' ? '' : BAT);
 /** Montant d'une cellule du tableau : mois passés = réel ; mois en cours = réel + reste à facturer ; mois à venir = estimé. */
 function celluleCA(R, m, natures) {
   const b = batCA();
-  if (CA_VUE === 'facture') return m <= R.courant ? totalCA(R.facture, m, b, natures) : null;
   const reel = totalCA(R.reel, m, b, natures);
   if (m < R.courant) return reel;
   const abo = natures.filter((n) => NATURES_ABO.includes(n)), add = natures.filter((n) => NATURES_ADD.includes(n));
@@ -1029,25 +1028,24 @@ function vueCA() {
     fraicheur(I?.calcule_le, CA.maj, CA.erreurMaj, 'b-ca-actualiser', CA.progression));
   if (CA.erreur && !R) return h + `<div class="empty">Chargement impossible : ${esc(CA.erreur)}</div>`;
   if (!R || R.regle !== REGLE_CA) return h + `<div class="empty">${CA.maj ? 'Première lecture des factures Archie depuis décembre 2025 : quelques minutes…' : 'Calcul à faire : cliquez sur « Actualiser ».'}</div>`;
-  const b = batCA(), c = R.courant, suivant = moisSuivant(c);
+  const b = batCA(), c = R.courant, suivant = moisSuivant(c), precedent = moisSuivant(c, -1);
   const TOUT = [...NATURES_ABO, ...NATURES_ADD];
   const reelC = totalCA(R.reel, c, b), resteC = totalCA(R.restant, c, b), atterrissage = celluleCA(R, c, TOUT), estS = celluleCA(R, suivant, TOUT);
   h += kpis([
-    { l: `CA de ${nomMois(c)} (estimé)`, v: eur0(atterrissage), s: `dont ${eur0(reelC)} déjà facturés` },
-    { l: 'Reste à facturer', v: eur0(resteC), s: `abonnements de ${MOIS_NOMS[+c.slice(5, 7) - 1]} sans facture` },
+    { l: `CA de ${nomMois(precedent)}`, v: eur0(celluleCA(R, precedent, TOUT)), s: 'réel, mois terminé' },
+    { l: `CA de ${nomMois(c)} (estimé)`, v: eur0(atterrissage), s: `dont ${eur0(reelC)} facturés pour ${MOIS_NOMS[+c.slice(5, 7) - 1]}` },
+    { l: `Reste à facturer pour ${MOIS_NOMS[+c.slice(5, 7) - 1]}`, v: eur0(resteC), s: 'abonnements pas encore facturés' },
     { l: `Estimé ${nomMois(suivant)}`, v: eur0(estS), s: 'abonnements + additionnel moyen' },
-    { l: 'Facturé d\'avance', v: eur0(R.avance?.[c] || 0), s: 'pour les mois suivants (tous bâtiments)' },
   ]);
 
   const MS = moisAffiches(R);
   const lignesNat = NATURES.filter(([k]) => MS.some((m) => Math.abs(celluleCA(R, m, [k]) || 0) >= 0.5));
-  const cl = (m) => (CA_VUE === 'facture' ? '' : m === c ? 'cours' : m > c ? 'est' : '');
+  const cl = (m) => (m === c ? 'cours' : m > c ? 'est' : '');
   const cellule = (m, nats, gras = false) => { const v = celluleCA(R, m, nats); return `<td class="num ${cl(m)} ${gras ? 'g' : ''}">${v == null ? '' : Math.abs(v) < 0.5 ? '–' : eur0(v)}</td>`; };
   const ligne = (titre, nats, classe = '') => `<tr class="${classe}"><td>${titre}</td>${MS.map((m) => cellule(m, nats, !!classe)).join('')}</tr>`;
   const info = (titre, f) => `<tr class="info"><td>${titre}</td>${MS.map((m) => { const v = f(m); return `<td class="num">${v == null ? '' : Math.abs(v) < 0.5 ? '–' : eur0(v)}</td>`; }).join('')}</tr>`;
   h += `<div class="section"><h2>Mois par mois</h2><div class="filtres">
     ${choix('BAT', BAT, OPT_BATS())}
-    ${choix('CA_VUE', CA_VUE, [['prestation', 'Par mois de prestation'], ['facture', 'Par date de facture (comptabilité)']])}
     ${choix('CA_PER', CA_PER, optionsPeriodeCA(R))}
     <span class="compte-res"><button class="lienbtn" id="b-ca-export">Exporter pour Excel</button></span></div>
     <div class="tablewrap"><table class="synth ca"><thead><tr><th></th>${MS.map((m) => `<th class="num ${cl(m)}">${esc(nomMois(m, true))}${m === c ? '<div class="sub">en cours</div>' : ''}</th>`).join('')}</tr></thead><tbody>
@@ -1056,13 +1054,10 @@ function vueCA() {
     ${lignesNat.filter(([k]) => NATURES_ADD.includes(k)).map(([k, t]) => ligne(esc(t), [k])).join('')}
     ${ligne('CA additionnel', NATURES_ADD, 'sous')}
     ${ligne('Total', [...NATURES_ABO, ...NATURES_ADD], 'total')}
-    ${CA_VUE === 'prestation' ? info('dont reste à facturer', (m) => (m >= c ? totalCA(R.restant, m, b) : null))
-      + info('Facturé dans le mois', (m) => (m <= c ? totalCA(R.facture, m, b) : null))
-      + (b ? '' : info('Facturé d\'avance en fin de mois', (m) => (m <= c ? R.avance?.[m] ?? null : null))) : ''}
+    ${info('dont reste à facturer', (m) => (m >= c ? totalCA(R.restant, m, b) : null))}
     </tbody></table></div>
-    <p class="note">${CA_VUE === 'facture'
-      ? 'Factures datées du mois moins avoirs datés du mois : le chiffre de la comptabilité. Un loyer facturé d\'avance compte le mois de sa facture.'
-      : `Mois passés : réel. Mois en cours : réel plus reste à facturer (abonnements) et CA additionnel au moins égal à la moyenne. Mois à venir (en gris) : déjà facturé, plus abonnements à venir, plus CA additionnel moyen des 3 derniers mois${R.moyenne ? ` (${eur0(totalMoyenne(R.moyenne, b))} par mois)` : ''}.`}
+    <p class="note">Chaque ligne de facture et chaque avoir compte dans le mois de prestation qu'il couvre, quelle que soit la date de la facture (un loyer de janvier facturé le 31/12 compte en janvier ; une ligne sur plusieurs mois est répartie au prorata des jours).
+      Mois passés : réel. Mois en cours : déjà facturé pour ce mois, plus abonnements pas encore facturés, plus CA additionnel au moins égal à la moyenne. Mois à venir (en gris) : déjà facturé pour ces mois, plus abonnements à venir, plus CA additionnel moyen des 3 derniers mois${R.moyenne ? ` (${eur0(totalMoyenne(R.moyenne, b))} par mois)` : ''}.
       Lu dans Archie : ${R.lus.factures} factures, ${R.lus.avoirs} avoirs, ${R.lus.abonnements} abonnements, depuis le ${dfr(DEBUT_LECTURE)}.</p></div>`;
 
   // points à vérifier
@@ -1095,7 +1090,7 @@ function vueCA() {
     <input class="search" id="kq" placeholder="Client…" value="${esc(CA_Q)}">
     ${choix('CA_MOIS', CA_MOIS, [...moisCli].reverse().map((m) => [m, nomMois(m) + (m === c ? ' (en cours)' : '')]))}
     <span class="compte-res" id="ca-compte"></span></div>
-    <div class="tablewrap"><table><thead><tr><th>Client</th><th>Bât.</th><th class="num">Facturé pour le mois</th><th class="num">Reste à facturer</th><th class="num">Total</th></tr></thead><tbody id="kclients"></tbody></table></div></div>`;
+    <div class="tablewrap"><table><thead><tr><th>Client</th><th>Bât.</th><th class="num">Facturé pour ce mois de prestation</th><th class="num">Reste à facturer</th><th class="num">Total</th></tr></thead><tbody id="kclients"></tbody></table></div></div>`;
   h += `<details class="pli"><summary>Relire toutes les factures <span class="sub">depuis décembre 2025, si une ancienne facture a été modifiée dans Archie (quelques minutes)</span></summary><div>
     <button class="btn" id="b-ca-tout" ${CA.maj ? 'disabled' : ''}>Tout relire</button>${R.relu_depuis ? ` <span class="sub">Dernière lecture : factures depuis le ${dfr(R.relu_depuis)}.</span>` : ''}</div></details>`;
   return h + '<div style="height:60px"></div>';
@@ -1117,14 +1112,11 @@ function lignesClientsCA() {
 function exporterCA() {
   const R = CA?.inst?.donnees; if (!R) return;
   const b = batCA(), MS = R.mois, n = (v) => (v == null ? '' : (Math.round(v * 100) / 100).toFixed(2).replace('.', ','));
-  const L = [[`CA The Bureau · ${b || 'tous les bâtiments'} · ${CA_VUE === 'facture' ? 'par date de facture' : 'par mois de prestation'} · calculé le ${quand(new Date(CA.inst.calcule_le))}`],
-    ['', ...MS.map((m) => nomMois(m) + (CA_VUE === 'prestation' ? (m < R.courant ? ' (réel)' : m === R.courant ? ' (en cours)' : ' (estimé)') : ''))]];
+  const L = [[`CA The Bureau · ${b || 'tous les bâtiments'} · par mois de prestation · calculé le ${quand(new Date(CA.inst.calcule_le))}`],
+    ['', ...MS.map((m) => nomMois(m) + (m < R.courant ? ' (réel)' : m === R.courant ? ' (en cours)' : ' (estimé)'))]];
   for (const [k, t] of NATURES) L.push([t, ...MS.map((m) => n(celluleCA(R, m, [k])))]);
   L.push(['Abonnements', ...MS.map((m) => n(celluleCA(R, m, NATURES_ABO)))], ['CA additionnel', ...MS.map((m) => n(celluleCA(R, m, NATURES_ADD)))], ['Total', ...MS.map((m) => n(celluleCA(R, m, [...NATURES_ABO, ...NATURES_ADD])))]);
-  if (CA_VUE === 'prestation') {
-    L.push(['dont reste à facturer', ...MS.map((m) => n(m >= R.courant ? totalCA(R.restant, m, b) : null))]);
-    L.push(['Facturé dans le mois', ...MS.map((m) => n(m <= R.courant ? totalCA(R.facture, m, b) : null))]);
-  }
+  L.push(['dont reste à facturer', ...MS.map((m) => n(m >= R.courant ? totalCA(R.restant, m, b) : null))]);
   const csv = '\ufeff' + L.map((l) => l.map((x) => (/[;"\n]/.test(String(x)) ? `"${String(x).replace(/"/g, '""')}"` : x)).join(';')).join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
