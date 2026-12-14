@@ -7,7 +7,7 @@
 import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261214-1';
 import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261207-1';
 import { installerRelances } from './relance-ui.js?v=20261207-1';
-import { calculerCA, REGLE_CA, DEBUT_LECTURE, NATURES, NATURES_ABO, NATURES_ADD, total as totalCA, moisSuivant } from './ca.js?v=20261214-8';
+import { calculerCA, REGLE_CA, DEBUT_LECTURE, LECTURE_CA, NATURES, NATURES_ABO, NATURES_ADD, total as totalCA, moisSuivant } from './ca.js?v=20261214-9';
 
 const C = window.CONFIG || {};
 const $ = (s) => document.querySelector(s);
@@ -939,7 +939,8 @@ function afficherChoixPlan() {
 const MOIS_NOMS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const nomMois = (m, court = false) => { const n = MOIS_NOMS[+m.slice(5, 7) - 1]; return court ? `${n.slice(0, 4).replace(/\.$/, '')}${n.length > 4 ? '.' : ''} ${m.slice(2, 4)}` : `${n} ${m.slice(0, 4)}`; };
 const jourDe = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date(iso));
-const caPerime = (inst) => !inst?.donnees || inst.donnees.regle !== REGLE_CA || inst.donnees.debut_lecture !== DEBUT_LECTURE || jourDe(inst.calcule_le) < aujourdhuiParis();
+const relireToutCA = (d) => !d || d.debut_lecture !== DEBUT_LECTURE || (d.lecture || 1) !== LECTURE_CA;
+const caPerime = (inst) => !inst?.donnees || inst.donnees.regle !== REGLE_CA || relireToutCA(inst.donnees) || jourDe(inst.calcule_le) < aujourdhuiParis();
 
 async function demarrerCA() {
   CA = { inst: null, chargement: true, maj: false };
@@ -950,7 +951,7 @@ async function demarrerCA() {
   if (ONGLET === 'ca') { rendu(); caSiPerime(); }
 }
 /** Mise à jour automatique : une fois par jour, à l'ouverture de l'onglet. */
-function caSiPerime() { if (CA && !CA.chargement && !CA.maj && !CA.erreur && caPerime(CA.inst)) actualiserCA(!CA.inst?.donnees || CA.inst.donnees.debut_lecture !== DEBUT_LECTURE); }
+function caSiPerime() { if (CA && !CA.chargement && !CA.maj && !CA.erreur && caPerime(CA.inst)) actualiserCA(relireToutCA(CA.inst?.donnees)); }
 
 /** Relit Archie (tout depuis septembre 2025, ou les deux derniers mois), garde les documents, recalcule et enregistre. */
 async function actualiserCA(tout) {
@@ -960,7 +961,7 @@ async function actualiserCA(tout) {
   const auj = aujourdhuiParis();
   const depuis = tout ? DEBUT_LECTURE : moisSuivant(auj.slice(0, 7), -1) + '-01';
   let appels = 0, nf = 0, na = 0;
-  const abonnements = [];
+  const abonnements = [], produits = [];
   const maj = (t) => { etat.progression = t || `${appels} lecture${appels > 1 ? 's' : ''} · ${nf} factures · ${na} avoirs`; const e = $('#occ-progression'); if (e) e.textContent = etat.progression; };
   rendu();
   try {
@@ -971,6 +972,8 @@ async function actualiserCA(tout) {
         return out;
       };
       abonnements.push(...await lire('abonnements'));
+      // catégorie des produits (EVENT…) : si Archie ne la donne pas, les événements sont reconnus au libellé
+      try { produits.push(...await lire('produits')); } catch (e) { if (sessionPerdue(e)) throw e; }
       const avoirs = await lire('ca_avoirs', { depuis: DEBUT_LECTURE }); na += avoirs.length;
       const factures = await lire('ca_factures', { depuis }); nf += factures.length;
       maj();
@@ -979,9 +982,9 @@ async function actualiserCA(tout) {
     }));
     maj('Calcul…');
     const { docs } = await appel('ca_documents');
-    const D = { factures: docs.filter((d) => d.genre === 'facture').map((d) => d.donnees), avoirs: docs.filter((d) => d.genre === 'avoir').map((d) => d.donnees), abonnements };
+    const D = { factures: docs.filter((d) => d.genre === 'facture').map((d) => d.donnees), avoirs: docs.filter((d) => d.genre === 'avoir').map((d) => d.donnees), abonnements, produits };
     const donnees = calculerCA(D, auj);
-    donnees.relu_depuis = depuis; donnees.debut_lecture = DEBUT_LECTURE; // date de début changée : tout est relu une fois
+    donnees.relu_depuis = depuis; donnees.debut_lecture = DEBUT_LECTURE; donnees.lecture = tout ? LECTURE_CA : (CA.inst?.donnees?.lecture || 1); // date de début changée : tout est relu une fois
     await appel('ca_enregistrer', { donnees });
     if (CA !== etat) return;
     etat.inst = { calcule_le: new Date().toISOString(), par: PRENOM, donnees };
@@ -1058,7 +1061,7 @@ function vueCA() {
     </tbody></table></div>
     <p class="note">Chaque ligne de facture et chaque avoir compte dans le mois de prestation qu'il couvre, quelle que soit la date de la facture (un loyer de janvier facturé le 31/12 compte en janvier ; une ligne sur plusieurs mois est répartie au prorata des jours).
       Mois passés : réel. Mois en cours et mois à venir (en gris) : déjà facturé pour ces mois, plus abonnements pas encore facturés. Le CA additionnel (salles, événements, services, impressions, frais) n'est pas estimé : seul ce qui est déjà facturé est compté.
-      Lu dans Archie : ${R.lus.factures} factures, ${R.lus.avoirs} avoirs, ${R.lus.abonnements} abonnements, depuis le ${dfr(DEBUT_LECTURE)}.</p></div>`;
+      Lu dans Archie : ${R.lus.factures} factures, ${R.lus.avoirs} avoirs, ${R.lus.abonnements} abonnements${R.lus.produits ? `, ${R.lus.produits} produits (catégorie EVENT d'Archie pour les événements)` : ''}, depuis le ${dfr(DEBUT_LECTURE)}.</p></div>`;
 
   // points à vérifier
   const A = (R.alertes || []).filter((a) => dansBat(a.bat));

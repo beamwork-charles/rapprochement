@@ -7,7 +7,7 @@
 //   CA additionnel : jamais estimé (seulement le facturé) ; la moyenne des 3 derniers mois reste calculée mais n'est plus affichée.
 import { BATIMENTS, categorie, prixNetAu } from './occupation.js?v=20261214-1';
 
-export const REGLE_CA = 3; // version du calcul : un instantané plus ancien est recalculé (3 : événements reconnus au libellé ; 2 : « De … à … », espaces dans les dates, avoirs par type de ligne, frais d'installation en ligne libre)
+export const REGLE_CA = 4; // version du calcul : un instantané plus ancien est recalculé (4 : catégorie EVENT des produits Archie, CA payé ; 3 : événements reconnus au libellé ; 2 : « De … à … », espaces dans les dates, avoirs par type de ligne, frais d'installation en ligne libre)
 export const DEBUT_LECTURE = '2025-09-01'; // factures lues depuis cette date : certains loyers de 2026 sont facturés des mois à l'avance (CAPGEMINI : janvier facturé le 31/10/2025)
 export const PREMIER_MOIS = '2026-01';
 export const HORIZON_MOIS = 12;
@@ -19,8 +19,9 @@ export const NATURES = [
 ];
 const ABO = new Set(NATURES.filter((n) => n[2] === 'abo').map((n) => n[0]));
 const RE_LOYER = /r[ée]sident|plateau|itin[ée]rant|domicil|parking/i;
-// Archie n'a pas de type « événement » en pratique : privatisations, Conférence room, traiteur, restauration The Café… sont des « achats ».
-// On les reconnaît au libellé (demande de Charles, 14/12/2026) ; les travaux restent en « Services et fournitures ».
+// Les événements sont facturés en « achat » : la catégorie du produit Archie fait foi (« EVENT », comme le classeur de Caroline ; demande de Charles, 14/12/2026).
+// Sans produit connu (ligne libre, ancienne lecture), on les reconnaît au libellé ; les travaux restent en « Services et fournitures ».
+export const LECTURE_CA = 2; // version de la lecture d'Archie : une lecture plus ancienne est refaite en entier (2 : produit de chaque ligne)
 const RE_EVENEMENT = /privatisation|conf[ée]rence\s*room|cocktail|traiteur|d[ée]jeuner|d[iî]ner|after[\s-]*work|personnel\s+(?:à|a)\s+disposition|vestiaire|soir[ée]e|[ée]v[ée]nement|brunch|buffet|open\s*bar|boissons?|champagne|fromages|the\s+caf[ée]|the\s+comptoir/i;
 const RE_PAS_EVENEMENT = /travaux|peinture|remise\s+en\s+[ée]tat|nettoyage/i;
 const TYPE_NATURE = { booking: 'salles', event: 'evenements', purchase: 'services', printing: 'impressions', charge: 'frais' };
@@ -39,7 +40,8 @@ export function jourParis(iso, fin = false) {
 const num = (x) => (typeof x === 'number' && isFinite(x) ? Math.round(x * 100) / 100 : 0);
 // libellé + description de l'article : la période d'un loyer facturé à la main (« Du 01/01/2027 au 31/01/2027 ») est souvent dans la seconde
 const lib = (l) => [l?.description, l?.item_description].filter(Boolean).join(' · ').replace(/\s+/g, ' ').trim().slice(0, 140);
-const ligneFacture = (l) => [String(l?.type || ''), num(l?.price_with_discount), jourParis(l?.period_start_date), jourParis(l?.period_end_date, true), l?.subscription?.uuid || null, lib(l)];
+// 7e élément : le produit Archie vendu (sa catégorie, « EVENT » par exemple, range la ligne dans le CA)
+const ligneFacture = (l) => [String(l?.type || ''), num(l?.price_with_discount), jourParis(l?.period_start_date), jourParis(l?.period_end_date, true), l?.subscription?.uuid || null, lib(l), l?.purchase?.product?.slug || null];
 /** Facture Archie réduite : { sp, r: référence, d: date, s: état, g: client (groupe), c: nom, l: [[type, HT, début, fin, abonnement, libellé]] } */
 export function compacterFacture(f, space) {
   return {
@@ -154,6 +156,8 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
   const dansFenetre = new Set(MOIS);
   const abos = (D.abonnements || []).map((a) => ({ ...a, cat: categorie(a, false), cle: (a.group_uuid || a.client || '?') + '|' + a.space }));
   const aboParUuid = new Map(abos.map((a) => [a.uuid, a]));
+  // catégorie de chaque produit Archie, par bâtiment : « bâtiment|slug » → « EVENT », « Services conciergerie »…
+  const produits = new Map((D.produits || []).filter((p) => p?.s).map((p) => [p.sp + '|' + p.s, p.c || '']));
   // catégorie principale d'un client (son plus gros abonnement), pour les loyers facturés à la main
   const catClient = new Map();
   for (const a of [...abos].sort((x, y) => (x.prix_remise ?? x.prix ?? 0) - (y.prix_remise ?? y.prix ?? 0))) catClient.set(a.cle, a.cat);
@@ -167,7 +171,11 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
     if (type === 'subscription') return aboParUuid.get(sub)?.cat ?? categorie({ nom: libelle }, false);
     // loyer saisi à la main (ligne libre ou « achat ») : le libellé nomme le contrat et donne la période
     if (type !== 'booking' && periode.lue && RE_LOYER.test(libelle || '')) return categorie({ nom: libelle }, false);
-    if ((type === 'purchase' || !TYPE_NATURE[type]) && RE_EVENEMENT.test(libelle || '') && !RE_PAS_EVENEMENT.test(libelle || '')) return 'evenements';
+    // bureau éphémère : location de salle, sur tous les sites, même si Archie classe le produit en EVENT (demande de Charles, 14/12/2026)
+    if (type !== 'subscription' && /bureau\s+[ée]ph[ée]m[èeé]re/i.test(libelle || '')) return 'salles';
+    const catProduit = ligne[6] ? produits.get(cle.slice(cle.lastIndexOf('|') + 1) + '|' + ligne[6]) : undefined;
+    if (catProduit !== undefined) { if (catProduit === 'EVENT') return 'evenements'; }
+    else if ((type === 'purchase' || !TYPE_NATURE[type]) && RE_EVENEMENT.test(libelle || '') && !RE_PAS_EVENEMENT.test(libelle || '')) return 'evenements';
     if (TYPE_NATURE[type]) return TYPE_NATURE[type];
     // frais d'installation saisis en ligne libre : du CA, rangé avec les autres frais d'installation (les dépôts de garantie sont exclus plus haut)
     if (/frais\s+d.\s*installation/i.test(libelle || '')) return 'frais';
@@ -175,7 +183,9 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
     if (periode.lue && catClient.has(cle)) return catClient.get(cle);
     return 'autres_fact';
   }
-  function compter(doc, ligne, periode, nat, signe) {
+  // CA payé : lignes des factures « payées » dans Archie, par mois de prestation ; un avoir suit l'état de la facture qu'il annule
+  const paye = {};
+  function compter(doc, ligne, periode, nat, signe, estPaye = false) {
     const bat = codeBat(doc.sp), cle = (doc.g || doc.c || '?') + '|' + doc.sp, montant = signe * ligne[1];
     if (!montant) return;
     const mDoc = moisDe(doc.d);
@@ -183,6 +193,7 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
     const c = client(cle, doc.c, bat);
     for (const [m, v] of Object.entries(ventiler(periode.debut, periode.fin, montant))) {
       ajouter(reel, m, bat, nat, v);
+      if (estPaye) ajouter(paye, m, bat, 'paye', v);
       (matrice[mDoc] ??= {})[m] = (matrice[mDoc]?.[m] || 0) + v;
       if (ABO.has(nat)) ((facCli[cle] ??= {})[m] = (facCli[cle][m] || 0) + v);
       if (dansFenetre.has(m)) (c.m[m] ??= [0, 0])[0] += v;
@@ -204,23 +215,24 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
       if (l[0] === 'subscription' && l[4] && l[2]) (lignesAbo[l[4]] ??= []).push(l);
       if (estDG(l)) { if (l[0] !== 'deposit') alertes.push({ type: 'dg_libelle', bat: codeBat(f.sp), client: f.c, ref: f.r, date: f.d, ht: l[1], libelle: l[5] }); continue; }
       const p = periodeDe(l, f.d);
-      compter(f, l, p, nature(l, cle, p), 1);
+      compter(f, l, p, nature(l, cle, p), 1, f.s === 'paid');
     }
   }
   // avoirs : chaque ligne reprend la période et la nature de la ligne de la facture d'origine qu'elle annule
-  const credite = new Map();
+  const credite = new Map(), etatFacture = new Map(factures.map((f) => [f.sp + '|' + f.r, f.s]));
   for (const a of (D.avoirs || []).filter((x) => x.d && !ignoree(x))) {
     const cle = (a.g || a.c || '?') + '|' + a.sp;
     const orig = (a.ol || []).filter((l) => !estDG(l));
+    const avoirPaye = (etatFacture.get(a.sp + '|' + a.o) ?? a.s) === 'paid';
     for (const l of a.l) {
       if (estDG(l)) continue;
       if (a.o) credite.set(a.sp + '|' + a.o, (credite.get(a.sp + '|' + a.o) || 0) + l[1]);
       // même abonnement ET même type d'abord : des frais d'installation rattachés à l'abonnement ne doivent pas annuler le loyer (BYOMA, juin 2026)
       const meme = orig.find((o) => l[4] && o[4] === l[4] && o[0] === l[0]) || orig.find((o) => o[5] && o[5] === l[5] && o[0] === l[0]) || orig.find((o) => o[0] === l[0] && Math.abs(o[1] - l[1]) < 0.01) || orig.find((o) => l[4] && o[4] === l[4]);
       // sans période sur la ligne d'origine : le jour de la facture annulée (un avoir de décembre sur un événement de novembre)
-      if (meme) { const p = periodeDe(meme, a.od || a.d); compter(a, [meme[0], l[1], meme[2], meme[3], meme[4], meme[5]], p, nature(meme, cle, p), -1); continue; }
+      if (meme) { const p = periodeDe(meme, a.od || a.d); compter(a, [meme[0], l[1], meme[2], meme[3], meme[4], meme[5]], p, nature(meme, cle, p), -1, avoirPaye); continue; }
       const p = periodeDe(l, a.d);
-      compter(a, l, p, nature(l, cle, p), -1);
+      compter(a, l, p, nature(l, cle, p), -1, avoirPaye);
     }
   }
 
@@ -308,10 +320,10 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
   alertes.sort((x, y) => ordre[x.type] - ordre[y.type] || String(y.mois || y.date || '').localeCompare(String(x.mois || x.date || '')));
   return {
     regle: REGLE_CA, aujourdhui, courant, mois: MOIS, natures: NATURES,
-    reel: garder(reel), facture: garder(facture), restant: garder(restant), estime: garder(estime),
+    reel: garder(reel), paye: garder(paye), facture: garder(facture), restant: garder(restant), estime: garder(estime),
     avance, moyenne: Object.fromEntries(Object.entries(moyenne).map(([b, n]) => [b, Object.fromEntries(Object.entries(n).map(([k, v]) => [k, arrondi(v)]))])),
     alertes, clients: listeClients,
-    lus: { factures: factures.length, avoirs: (D.avoirs || []).length, abonnements: abos.length },
+    lus: { factures: factures.length, avoirs: (D.avoirs || []).length, abonnements: abos.length, produits: produits.size },
   };
 }
 
