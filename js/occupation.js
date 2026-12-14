@@ -13,7 +13,7 @@ export const CATEGORIES = [
   ['parking', 'Parking'], ['domiciliation', 'Domiciliation'], ['autres', 'Autres abonnements'],
 ];
 export const HORIZON_JOURS = 90; // « à venir » : départs et arrivées dans les 90 jours
-export const REGLE_OCC = 4; // version du calcul (2 : statuts de la feuille DATA du classeur ; 3 : espaces hors bureaux exclus ; 4 : dernière hausse facturée lue dans les factures, 27/11/2026) ; un instantané plus ancien est recalculé
+export const REGLE_OCC = 5; // version du calcul (2 : statuts de la feuille DATA du classeur ; 3 : espaces hors bureaux exclus ; 4 : dernière hausse facturée lue dans les factures, 27/11/2026 ; 5 : clients échus, 14/12/2026) ; un instantané plus ancien est recalculé
 /** Espaces « office » d'Archie qui ne sont pas des bureaux à louer (absents du classeur « TB - The Bureau ») : exclus de l'occupation.
  *  A304 : Boardroom (salle de réunion) ; A000 : rez-de-chaussée de TB1 ; C215 : salle de réunion ; D400 : 4e étage de TB4 entier, déjà compté bureau par bureau. */
 export const HORS_BUREAUX = { TB1: ['A304', 'A000'], TB3: ['C215'], TB4: ['D400'] };
@@ -181,6 +181,7 @@ export function calculer(D, aujourdhui) {
     regle: REGLE_OCC, aujourdhui, mois, horizon,
     batiments, total, unites,
     clients: calculerClients(abos, D.clients || [], espaces, aujourdhui, haussesFacturees(D.factures, aujourdhui)),
+    clients_echus: calculerClientsEchus(abos, D.clients || [], espaces, aujourdhui),
     a_venir: {
       departs: unites.filter((u) => u.statut === 'se_libere' && u.date <= horizon).sort((a, b) => a.date.localeCompare(b.date)),
       arrivees: unites.filter((u) => u.prochain && u.prochain.debut <= horizon)
@@ -254,14 +255,20 @@ export function hausses(grille, aujourdhui, remise = null, finRemise = null) {
  * Un client par groupe Archie (même identifiant sur les 4 bâtiments), ou par nom pour les particuliers.
  * Seuls les clients ayant au moins un abonnement en cours ou à venir sont retenus.
  */
-function calculerClients(abos, groupes, espaces, aujourdhui, facturees = new Map()) {
-  const fiches = new Map(groupes.map((g) => [g.uuid, g]));
+/** Abonnements regroupés par client (groupe Archie, ou nom pour les particuliers). */
+function parClientDe(abos) {
   const parClient = new Map();
   for (const a of abos) {
     const cle = a.group_uuid || 'particulier:' + norm(a.client);
     if (!parClient.has(cle)) parClient.set(cle, []);
     parClient.get(cle).push(a);
   }
+  return parClient;
+}
+
+function calculerClients(abos, groupes, espaces, aujourdhui, facturees = new Map()) {
+  const fiches = new Map(groupes.map((g) => [g.uuid, g]));
+  const parClient = parClientDe(abos);
   const out = [];
   for (const [cle, L] of parClient) {
     const f = fiches.get(cle) || null;
@@ -296,6 +303,40 @@ function calculerClients(abos, groupes, espaces, aujourdhui, facturees = new Map
     });
   }
   return out.sort((a, b) => b.loyer - a.loyer);
+}
+
+/**
+ * Clients échus : plus aucun abonnement en cours ni à venir, mais au moins un contrat qui a réellement couru
+ * (un contrat annulé avant son début ne compte pas). Gardés à part de `clients` : la revalorisation et le plan n'en ont pas besoin.
+ */
+function calculerClientsEchus(abos, groupes, espaces, aujourdhui) {
+  const fiches = new Map(groupes.map((g) => [g.uuid, g]));
+  const out = [];
+  for (const [cle, L] of parClientDe(abos)) {
+    if (L.some((a) => actifLe(a, aujourdhui) || (a.debut && a.debut > aujourdhui))) continue;
+    const passes = L.filter((a) => a.debut && finEffective(a) && finEffective(a) >= a.debut && finEffective(a) < aujourdhui);
+    if (!passes.length) continue;
+    const f = fiches.get(cle) || null;
+    const fin = passes.map(finEffective).sort().pop();
+    const derniers = passes.filter((a) => finEffective(a) === fin);
+    const lignes = [...passes].sort((a, b) => finEffective(b).localeCompare(finEffective(a)) || loyer(b) - loyer(a)).map((a) => ({
+      nom: a.nom, batiment: codeBatiment(a.space), cat: a.cat, debut: a.debut, fin: finEffective(a),
+      loyer: arrondi(loyer(a)), prix: a.prix, remise: a.remise, a_venir: false, echu: true,
+      bureaux: a.bureaux.map((u) => espaces.get(u)?.nom).filter(Boolean),
+    }));
+    out.push({
+      cle, nom: f?.nom || L[0].client || '(sans nom)', particulier: !L[0].group_uuid, echu: true,
+      batiments: [...new Set(passes.map((a) => codeBatiment(a.space)))].sort(),
+      bureaux: [...new Set(derniers.flatMap((a) => a.bureaux.map((u) => espaces.get(u)?.nom).filter(Boolean)))].sort((a, b) => a.localeCompare(b, 'fr', { numeric: true })),
+      categories: Object.fromEntries(CATEGORIES.map(([k]) => [k, derniers.filter((a) => a.cat === k).length]).filter(([, n]) => n)),
+      loyer: 0, loyer_a_venir: 0, dernier_loyer: arrondi(derniers.reduce((s, a) => s + loyer(a), 0)),
+      depuis: passes.map((a) => a.debut).sort()[0], fin, prochaine_hausse: null,
+      emails: f?.emails || [], responsable: f?.responsable || '', responsable_email: f?.responsable_email || null,
+      siret: f?.siret || null, membres: f?.membres ?? null,
+      abonnements: lignes,
+    });
+  }
+  return out.sort((a, b) => b.fin.localeCompare(a.fin));
 }
 
 // ------------------------------------------------------------------ revalorisation (lecture seule)

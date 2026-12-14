@@ -4,7 +4,7 @@
 // navigateur), ou session d'un compte autorisé de l'outil de pointage (sans mot de passe).
 // Toutes les données passent par la fonction « tableau » ; aucune clé ni donnée dans cette page.
 
-import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261130-3';
+import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261214-1';
 import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261207-1';
 import { installerRelances } from './relance-ui.js?v=20261207-1';
 
@@ -38,7 +38,12 @@ const BAT_VALIDES = ['tous', 'TB1', 'TB2', 'TB3', 'TB4'];
 let BAT = (() => { try { const v = localStorage.getItem('tb_bat'); return BAT_VALIDES.includes(v) ? v : 'tous'; } catch { return 'tous'; } })();
 const dansBat = (code) => BAT === 'tous' || code === BAT;
 let OCC_STATUT = 'tous', OCC_Q = '';
-let CLI_TRI = 'loyer', CLI_Q = '';
+let CLI_TRI = 'loyer', CLI_Q = '', CLI_ETAT = 'en_cours'; // clients : tri, recherche, en cours / à venir / échus
+/** Client en cours = au moins un contrat en cours aujourd'hui (pas seulement à venir). */
+const estEnCours = (c) => (c.abonnements || []).some((a) => !a.a_venir);
+/** Clients selon le filtre : en cours, à venir seulement, ou échus (plus aucun contrat, liste à part dans l'instantané). */
+const clientsDuFiltre = (D) => (CLI_ETAT === 'echus' ? D?.clients_echus || [] : (D?.clients || []).filter((c) => (CLI_ETAT === 'en_cours') === estEnCours(c)));
+const ETATS_CLI = [['en_cours', 'Clients en cours'], ['a_venir', 'Clients à venir'], ['echus', 'Clients échus']];
 let RV_STATUT = 'a_traiter', RV_CAT = 'bureaux', RV_Q = '';
 let PLANS = null, PLAN_BAT = BAT !== 'tous' ? BAT : 'TB1', PLAN_CHOIX = null, PLAN_STATUT = 'tous', PLAN_Q = ''; // plans d'étage, bâtiment affiché, bureau cliqué, filtres
 const CLI_OUVERTS = new Set(); // fiches clients dépliées
@@ -391,6 +396,7 @@ const FILTRES = {
   BAT: [(v) => { BAT = v; if (v !== 'tous') PLAN_BAT = v; try { localStorage.setItem('tb_bat', v); } catch { /* stockage indisponible */ } }, () => rendu()],
   OCC_STATUT: [(v) => (OCC_STATUT = v), () => lignesBureaux()],
   CLI_TRI: [(v) => (CLI_TRI = v), () => lignesClients()],
+  CLI_ETAT: [(v) => (CLI_ETAT = v), () => rendu()],
   RV_STATUT: [(v) => (RV_STATUT = v), () => lignesRevaloTable()], RV_CAT: [(v) => (RV_CAT = v), () => lignesRevaloTable()],
   PLAN_STATUT: [(v) => (PLAN_STATUT = v), () => surlignerPlan()],
 };
@@ -585,19 +591,25 @@ function impayes() {
 function vueClients() {
   if (!OCC || (OCC.chargement && !OCC.inst)) return attente();
   const I = OCC.inst, K = I?.donnees?.clients;
-  let h = tete('Clients', 'Contrats en cours ou à venir, regroupés par client. Cliquez un nom pour voir ses contrats et contacts.', fraicheur(I?.calcule_le, OCC.maj, OCC.erreurMaj, 'b-occ-actualiser', OCC.progression));
+  let h = tete('Clients', 'Clients en cours, à venir ou échus, regroupés par client. Cliquez un nom pour voir ses contrats et contacts.', fraicheur(I?.calcule_le, OCC.maj, OCC.erreurMaj, 'b-occ-actualiser', OCC.progression));
   if (!K) return h + `<div class="empty">Lecture d'Archie en cours (environ 20 secondes)…</div>`;
   const imp = impayes();
-  const KB = K.filter((c) => BAT === 'tous' || c.batiments.includes(BAT));
+  const KB = clientsDuFiltre(I.donnees).filter((c) => BAT === 'tous' || c.batiments.includes(BAT));
+  const libEtat = { en_cours: 'contrat en cours', a_venir: 'contrat à venir seulement', echus: 'plus aucun contrat' }[CLI_ETAT];
+  const ilYA1an = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
   const loyerBat = (c) => (BAT === 'tous' ? c.loyer : (c.abonnements || []).filter((a) => a.batiment === BAT && !a.a_venir).reduce((s, a) => s + (a.loyer || 0), 0));
-  h += kpis([
-    { l: 'Clients', v: String(KB.length), s: BAT === 'tous' ? 'contrat en cours ou à venir' : `contrat en cours ou à venir à ${BAT}` },
+  h += kpis(CLI_ETAT === 'echus' ? [
+    { l: 'Clients échus', v: String(KB.length), s: BAT === 'tous' ? libEtat : `passés par ${BAT}` },
+    { l: 'Partis depuis un an', v: String(KB.filter((c) => c.fin >= ilYA1an).length), s: 'fin du dernier contrat' },
+  ] : [
+    { l: 'Clients', v: String(KB.length), s: BAT === 'tous' ? libEtat : `${libEtat} à ${BAT}` },
     { l: 'Loyers HT du mois', v: eur0(KB.reduce((s, c) => s + loyerBat(c), 0)), s: BAT === 'tous' ? '' : `à ${BAT}` },
     { l: 'Hausses programmées', v: String(KB.filter((c) => c.prochaine_hausse).length), s: 'dans Archie' },
     { l: 'Au niveau 5 de relance', v: REC?.R ? String(KB.filter((c) => imp.has(normNom(c.nom))).length) : '…', c: 'neg' },
   ]);
   h += `<div class="filtres"><input class="search" id="cq" placeholder="Client, bureau, email…" value="${esc(CLI_Q)}">
     ${choix('BAT', BAT, OPT_BATS())}
+    ${choix('CLI_ETAT', CLI_ETAT, ETATS_CLI)}
     ${choix('CLI_TRI', CLI_TRI, [['loyer', 'Trier par loyer'], ['nom', 'Trier par nom'], ['depuis', 'Trier par ancienneté'], ['hausse', 'Trier par prochaine hausse']])}
     <span class="compte-res" id="cli-compte"></span></div>
     <div class="tablewrap"><table><thead><tr><th>Client</th><th>Bâtiments</th><th>Bureaux et services</th><th class="num">Loyer HT / mois</th><th>Client depuis</th><th>Prochaine hausse</th><th class="num">Impayé niv. 5</th></tr></thead><tbody id="cclients"></tbody></table></div>
@@ -606,18 +618,19 @@ function vueClients() {
 }
 
 function lignesClients() {
-  const K = OCC?.inst?.donnees?.clients; if (!K || !$('#cclients')) return;
+  if (!OCC?.inst?.donnees?.clients || !$('#cclients')) return;
+  const K = clientsDuFiltre(OCC.inst.donnees);
   const imp = impayes();
   const q = CLI_Q.trim().toLowerCase();
   const tri = {
-    loyer: (a, b) => b.loyer - a.loyer,
+    loyer: (a, b) => (b.loyer || b.dernier_loyer || 0) - (a.loyer || a.dernier_loyer || 0),
     nom: (a, b) => a.nom.localeCompare(b.nom, 'fr'),
     depuis: (a, b) => (a.depuis || '9999').localeCompare(b.depuis || '9999'),
     hausse: (a, b) => (a.prochaine_hausse?.date || '9999').localeCompare(b.prochaine_hausse?.date || '9999') || b.loyer - a.loyer,
   }[CLI_TRI];
   const L = K.filter((c) => (BAT === 'tous' || c.batiments.includes(BAT))
     && (!q || [c.nom, c.responsable, ...c.emails, ...c.bureaux, ...c.abonnements.map((a) => a.nom)].join(' ').toLowerCase().includes(q))).sort(tri);
-  $('#cli-compte').textContent = L.length === K.length ? `${K.length} clients` : `${L.length} sur ${K.length}`;
+  $('#cli-compte').textContent = L.length === K.length ? `${K.length} client${K.length > 1 ? 's' : ''}` : `${L.length} sur ${K.length}`;
   $('#cclients').innerHTML = L.length ? L.map((c) => ligneClient(c, imp.get(normNom(c.nom)))).join('')
     : '<tr><td colspan="7" class="empty">Aucun client ne correspond.</td></tr>';
 }
@@ -629,7 +642,7 @@ function ligneClient(c, impaye) {
       <td>${esc(a.nom)}${a.a_venir ? ' <span class="tag">à venir</span>' : ''}</td><td>${esc(a.batiment)}</td>
       <td>${a.debut ? dfr(a.debut) : '–'} → ${a.fin ? dfr(a.fin) : 'sans fin'}</td>
       <td class="num">${eur(a.loyer)}${a.remise ? `<div class="sub">remise ${a.remise} %${a.fin_remise ? ` jusqu'au ${dfr(a.fin_remise)}` : ''}</div>` : ''}</td>
-      <td>${a.prochaine_hausse ? `${dfr(a.prochaine_hausse.date)} · ${a.prochaine_hausse.pct > 0 ? '+' : ''}${a.prochaine_hausse.pct} %` : '<span class="sub">aucune programmée</span>'}${a.derniere_hausse ? `<div class="sub">dernière le ${dfr(a.derniere_hausse)}</div>` : ''}</td></tr>`).join('');
+      <td>${a.echu ? '<span class="sub">terminé</span>' : a.prochaine_hausse ? `${dfr(a.prochaine_hausse.date)} · ${a.prochaine_hausse.pct > 0 ? '+' : ''}${a.prochaine_hausse.pct} %` : '<span class="sub">aucune programmée</span>'}${a.derniere_hausse ? `<div class="sub">dernière le ${dfr(a.derniere_hausse)}</div>` : ''}</td></tr>`).join('');
   const contacts = [
     c.responsable ? `<div>Responsable : ${esc(c.responsable)}${c.responsable_email ? ` · <a href="mailto:${esc(c.responsable_email)}">${esc(c.responsable_email)}</a>` : ''}</div>` : '',
     c.emails.length ? `<div>Facturation : ${c.emails.map((e) => `<a href="mailto:${esc(e)}">${esc(e)}</a>`).join(', ')}</div>` : '<div class="sub">Aucun email de facturation dans Archie</div>',
@@ -642,7 +655,7 @@ function ligneClient(c, impaye) {
     <td><button class="lien" data-fiche="${esc(c.cle)}"><span class="chev">${ouvert ? '▾' : '▸'}</span>${esc(c.nom)}</button>${c.particulier ? '<span class="tag">particulier</span>' : ''}</td>
     <td>${esc(c.batiments.join(' + '))}</td>
     <td>${c.bureaux.length ? esc(c.bureaux.join(', ')) : ''}${services.length ? `<div class="sub">${esc(services.join(' · '))}</div>` : ''}</td>
-    <td class="num"><b>${eur(c.loyer)}</b>${c.loyer_a_venir ? `<div class="sub">+ ${eur0(c.loyer_a_venir)} à venir</div>` : ''}</td>
+    <td class="num">${c.echu ? `${eur(c.dernier_loyer)}<div class="sub">dernier loyer</div>` : `<b>${eur(c.loyer)}</b>`}${c.loyer_a_venir ? `<div class="sub">+ ${eur0(c.loyer_a_venir)} à venir</div>` : ''}</td>
     <td>${c.depuis ? dfr(c.depuis) : '–'}${c.fin ? `<div class="sub">fin ${dfr(c.fin)}</div>` : ''}</td>
     <td>${h ? `${dfr(h.date)} <span class="sub">${h.pct > 0 ? '+' : ''}${h.pct} %</span>` : '<span class="faible">–</span>'}</td>
     <td class="num">${impaye ? `<span class="neg"><b>${eur0(impaye.total)}</b></span><div class="sub">${impaye.retard_max} j de retard</div>` : '<span class="faible">–</span>'}</td>
