@@ -1027,7 +1027,7 @@ function vueCA() {
   let h = tete('Chiffre d\'affaires', 'Réel tiré des factures et avoirs Archie (HT, hors dépôts de garantie), estimé des mois à venir d\'après les abonnements.',
     fraicheur(I?.calcule_le, CA.maj, CA.erreurMaj, 'b-ca-actualiser', CA.progression));
   if (CA.erreur && !R) return h + `<div class="empty">Chargement impossible : ${esc(CA.erreur)}</div>`;
-  if (!R || R.regle !== REGLE_CA) return h + `<div class="empty">${CA.maj ? 'Première lecture des factures Archie depuis décembre 2025 : quelques minutes…' : 'Calcul à faire : cliquez sur « Actualiser ».'}</div>`;
+  if (!R || R.regle !== REGLE_CA) return h + `<div class="empty">${CA.maj ? `Lecture des factures Archie et calcul en cours (depuis le ${dfr(DEBUT_LECTURE)} s'il s'agit d'une relecture complète : quelques minutes)…` : 'Calcul à faire : cliquez sur « Actualiser ».'}</div>`;
   const b = batCA(), c = R.courant, suivant = moisSuivant(c), precedent = moisSuivant(c, -1);
   const TOUT = [...NATURES_ABO, ...NATURES_ADD];
   const reelC = totalCA(R.reel, c, b), resteC = totalCA(R.restant, c, b), atterrissage = celluleCA(R, c, TOUT), estS = celluleCA(R, suivant, TOUT);
@@ -1091,7 +1091,7 @@ function vueCA() {
     ${choix('CA_MOIS', CA_MOIS, [...moisCli].reverse().map((m) => [m, nomMois(m) + (m === c ? ' (en cours)' : '')]))}
     <span class="compte-res" id="ca-compte"></span></div>
     <div class="tablewrap"><table><thead><tr><th>Client</th><th>Bât.</th><th class="num">Facturé pour ce mois de prestation</th><th class="num">Reste à facturer</th><th class="num">Total</th></tr></thead><tbody id="kclients"></tbody></table></div></div>`;
-  h += `<details class="pli"><summary>Relire toutes les factures <span class="sub">depuis décembre 2025, si une ancienne facture a été modifiée dans Archie (quelques minutes)</span></summary><div>
+  h += `<details class="pli"><summary>Relire toutes les factures <span class="sub">depuis le ${dfr(DEBUT_LECTURE)}, si une ancienne facture a été modifiée dans Archie (quelques minutes)</span></summary><div>
     <button class="btn" id="b-ca-tout" ${CA.maj ? 'disabled' : ''}>Tout relire</button>${R.relu_depuis ? ` <span class="sub">Dernière lecture : factures depuis le ${dfr(R.relu_depuis)}.</span>` : ''}</div></details>`;
   return h + '<div style="height:60px"></div>';
 }
