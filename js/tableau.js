@@ -7,7 +7,7 @@
 import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261214-1';
 import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261207-1';
 import { installerRelances } from './relance-ui.js?v=20261207-1';
-import { calculerCA, REGLE_CA, DEBUT_LECTURE, NATURES, NATURES_ABO, NATURES_ADD, total as totalCA, totalMoyenne, moisSuivant } from './ca.js?v=20261214-1';
+import { calculerCA, REGLE_CA, DEBUT_LECTURE, NATURES, NATURES_ABO, NATURES_ADD, total as totalCA, totalMoyenne, moisSuivant } from './ca.js?v=20261214-4';
 
 const C = window.CONFIG || {};
 const $ = (s) => document.querySelector(s);
@@ -939,7 +939,7 @@ function afficherChoixPlan() {
 const MOIS_NOMS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const nomMois = (m, court = false) => { const n = MOIS_NOMS[+m.slice(5, 7) - 1]; return court ? `${n.slice(0, 4).replace(/\.$/, '')}${n.length > 4 ? '.' : ''} ${m.slice(2, 4)}` : `${n} ${m.slice(0, 4)}`; };
 const jourDe = (iso) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date(iso));
-const caPerime = (inst) => !inst?.donnees || inst.donnees.regle !== REGLE_CA || jourDe(inst.calcule_le) < aujourdhuiParis();
+const caPerime = (inst) => !inst?.donnees || inst.donnees.regle !== REGLE_CA || inst.donnees.debut_lecture !== DEBUT_LECTURE || jourDe(inst.calcule_le) < aujourdhuiParis();
 
 async function demarrerCA() {
   CA = { inst: null, chargement: true, maj: false };
@@ -950,9 +950,9 @@ async function demarrerCA() {
   if (ONGLET === 'ca') { rendu(); caSiPerime(); }
 }
 /** Mise à jour automatique : une fois par jour, à l'ouverture de l'onglet. */
-function caSiPerime() { if (CA && !CA.chargement && !CA.maj && !CA.erreur && caPerime(CA.inst)) actualiserCA(!CA.inst?.donnees); }
+function caSiPerime() { if (CA && !CA.chargement && !CA.maj && !CA.erreur && caPerime(CA.inst)) actualiserCA(!CA.inst?.donnees || CA.inst.donnees.debut_lecture !== DEBUT_LECTURE); }
 
-/** Relit Archie (tout depuis décembre 2025, ou les deux derniers mois), garde les documents, recalcule et enregistre. */
+/** Relit Archie (tout depuis septembre 2025, ou les deux derniers mois), garde les documents, recalcule et enregistre. */
 async function actualiserCA(tout) {
   const etat = CA;
   if (!etat || etat.maj) return;
@@ -981,7 +981,7 @@ async function actualiserCA(tout) {
     const { docs } = await appel('ca_documents');
     const D = { factures: docs.filter((d) => d.genre === 'facture').map((d) => d.donnees), avoirs: docs.filter((d) => d.genre === 'avoir').map((d) => d.donnees), abonnements };
     const donnees = calculerCA(D, auj);
-    donnees.relu_depuis = depuis;
+    donnees.relu_depuis = depuis; donnees.debut_lecture = DEBUT_LECTURE; // date de début changée : tout est relu une fois
     await appel('ca_enregistrer', { donnees });
     if (CA !== etat) return;
     etat.inst = { calcule_le: new Date().toISOString(), par: PRENOM, donnees };

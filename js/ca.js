@@ -8,7 +8,7 @@
 import { BATIMENTS, categorie, prixNetAu } from './occupation.js?v=20261214-1';
 
 export const REGLE_CA = 1; // version du calcul : un instantané plus ancien est recalculé
-export const DEBUT_LECTURE = '2025-12-01'; // factures lues depuis cette date (les loyers de janvier 2026 sont facturés fin décembre 2025)
+export const DEBUT_LECTURE = '2025-09-01'; // factures lues depuis cette date : certains loyers de 2026 sont facturés des mois à l'avance (CAPGEMINI : janvier facturé le 31/10/2025)
 export const PREMIER_MOIS = '2026-01';
 export const HORIZON_MOIS = 12;
 export const NATURES = [
@@ -79,13 +79,31 @@ export function ventiler(debut, fin, montant) {
 }
 
 const RE_PERIODE = /du\s+(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})\s+(?:à|au|a|-)\s+(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/i;
+// « du 1er février au 28 février », « du 01er janvier au 31 janvier 2026 » : mois en toutes lettres, année souvent absente
+const MOIS_FR = '(janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[ûu]t|septembre|octobre|novembre|d[ée]cembre)';
+const RE_PERIODE_MOIS = new RegExp(`du\\s+(?:le\\s+)?(\\d{1,2})(?:er)?\\s+${MOIS_FR}(?:\\s+(\\d{4}))?\\s+(?:à|au|a|-)\\s+(?:le\\s+)?(\\d{1,2})(?:er)?\\s+${MOIS_FR}(?:\\s+(\\d{4}))?`, 'i');
+const numMois = (nom) => ['jan', 'fe', 'mar', 'av', 'mai', 'juin', 'juil', 'ao', 'se', 'oc', 'no', 'de'].findIndex((p) => nom.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').startsWith(p)) + 1;
 const p2 = (x) => String(x).padStart(2, '0');
-/** Période d'une ligne : dates d'Archie, sinon « Du 01/01/2027 au 31/01/2027 » dans le libellé, sinon le jour du document. */
+/** Année d'un mois écrit sans année : celle du document, sauf si le mois est loin avant (facturé d'avance, année suivante) ou loin après (facturé après coup, année précédente). */
+function anneeProbable(mois, jourDoc) {
+  const a = +String(jourDoc || '').slice(0, 4), md = +String(jourDoc || '').slice(5, 7);
+  if (!a || !md) return null;
+  return mois < md - 3 ? a + 1 : mois > md + 8 ? a - 1 : a;
+}
+/** Période d'une ligne : dates d'Archie, sinon « Du 01/01/2027 au 31/01/2027 » ou « du 1er février au 28 février » dans le libellé, sinon le jour du document. */
 export function periodeDe(ligne, jourDoc) {
   const [, , debut, fin, , libelle] = ligne;
   if (debut) return { debut, fin: fin || debut, lue: true };
   const m = RE_PERIODE.exec(libelle || '');
   if (m) return { debut: `${m[3]}-${p2(m[2])}-${p2(m[1])}`, fin: `${m[6]}-${p2(m[5])}-${p2(m[4])}`, lue: true };
+  const t = RE_PERIODE_MOIS.exec(libelle || '');
+  if (t) {
+    const m1 = numMois(t[2]), m2 = numMois(t[5]);
+    const a1 = t[3] ? +t[3] : t[6] && m2 >= m1 ? +t[6] : t[6] ? +t[6] - 1 : anneeProbable(m1, jourDoc);
+    const a2 = t[6] ? +t[6] : m2 >= m1 ? a1 : a1 + 1;
+    const d1 = `${a1}-${p2(m1)}-${p2(t[1])}`, d2 = `${a2}-${p2(m2)}-${p2(t[4])}`;
+    if (a1 && m1 && m2 && +t[1] >= 1 && +t[1] <= 31 && +t[4] >= 1 && +t[4] <= 31 && d1 <= d2) return { debut: d1, fin: d2, lue: true };
+  }
   return { debut: jourDoc, fin: jourDoc, lue: false };
 }
 /** Dépôt de garantie : ligne « deposit » d'Archie, ou libellé explicite (alors signalé). */
@@ -168,7 +186,8 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
   for (const f of factures) {
     if (/draft/i.test(f.s)) {
       const ht = f.l.filter((l) => !estDG(l)).reduce((s, l) => s + l[1], 0);
-      if (Math.abs(ht) >= 1) alertes.push({ type: 'brouillon', bat: codeBat(f.sp), client: f.c, date: f.d, ht: arrondi(ht) });
+      // brouillons signalés à partir du mois qui précède le premier mois affiché (les brouillons plus anciens, lus pour les loyers facturés d'avance, ne sont pas signalés)
+      if (Math.abs(ht) >= 1 && f.d >= moisSuivant(premier, -1) + '-01') alertes.push({ type: 'brouillon', bat: codeBat(f.sp), client: f.c, date: f.d, ht: arrondi(ht) });
       continue;
     }
     if (ignoree(f)) continue;
