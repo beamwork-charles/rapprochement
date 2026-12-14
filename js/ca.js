@@ -7,7 +7,7 @@
 //   CA additionnel : jamais estimé (seulement le facturé) ; la moyenne des 3 derniers mois reste calculée mais n'est plus affichée.
 import { BATIMENTS, categorie, prixNetAu } from './occupation.js?v=20261214-1';
 
-export const REGLE_CA = 2; // version du calcul : un instantané plus ancien est recalculé (2 : « De … à … », espaces dans les dates, avoirs par type de ligne, frais d'installation en ligne libre)
+export const REGLE_CA = 3; // version du calcul : un instantané plus ancien est recalculé (3 : événements reconnus au libellé ; 2 : « De … à … », espaces dans les dates, avoirs par type de ligne, frais d'installation en ligne libre)
 export const DEBUT_LECTURE = '2025-09-01'; // factures lues depuis cette date : certains loyers de 2026 sont facturés des mois à l'avance (CAPGEMINI : janvier facturé le 31/10/2025)
 export const PREMIER_MOIS = '2026-01';
 export const HORIZON_MOIS = 12;
@@ -19,6 +19,10 @@ export const NATURES = [
 ];
 const ABO = new Set(NATURES.filter((n) => n[2] === 'abo').map((n) => n[0]));
 const RE_LOYER = /r[ée]sident|plateau|itin[ée]rant|domicil|parking/i;
+// Archie n'a pas de type « événement » en pratique : privatisations, Conférence room, traiteur, restauration The Café… sont des « achats ».
+// On les reconnaît au libellé (demande de Charles, 14/12/2026) ; les travaux restent en « Services et fournitures ».
+const RE_EVENEMENT = /privatisation|conf[ée]rence\s*room|cocktail|traiteur|d[ée]jeuner|d[iî]ner|after[\s-]*work|personnel\s+(?:à|a)\s+disposition|vestiaire|soir[ée]e|[ée]v[ée]nement|brunch|buffet|open\s*bar|boissons?|champagne|fromages|the\s+caf[ée]|the\s+comptoir/i;
+const RE_PAS_EVENEMENT = /travaux|peinture|remise\s+en\s+[ée]tat|nettoyage/i;
 const TYPE_NATURE = { booking: 'salles', event: 'evenements', purchase: 'services', printing: 'impressions', charge: 'frais' };
 const SEUIL_SANS_FACTURE = { euros: 100, part: 0.1 }; // contrat sans facture : écart d'au moins 100 € et 10 % de l'estimé
 
@@ -163,6 +167,7 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
     if (type === 'subscription') return aboParUuid.get(sub)?.cat ?? categorie({ nom: libelle }, false);
     // loyer saisi à la main (ligne libre ou « achat ») : le libellé nomme le contrat et donne la période
     if (type !== 'booking' && periode.lue && RE_LOYER.test(libelle || '')) return categorie({ nom: libelle }, false);
+    if ((type === 'purchase' || !TYPE_NATURE[type]) && RE_EVENEMENT.test(libelle || '') && !RE_PAS_EVENEMENT.test(libelle || '')) return 'evenements';
     if (TYPE_NATURE[type]) return TYPE_NATURE[type];
     // frais d'installation saisis en ligne libre : du CA, rangé avec les autres frais d'installation (les dépôts de garantie sont exclus plus haut)
     if (/frais\s+d.\s*installation/i.test(libelle || '')) return 'frais';
