@@ -7,7 +7,7 @@
 //   CA additionnel : jamais estimé (seulement le facturé) ; la moyenne des 3 derniers mois reste calculée mais n'est plus affichée.
 import { BATIMENTS, categorie, prixNetAu } from './occupation.js?v=20261214-1';
 
-export const REGLE_CA = 4; // version du calcul : un instantané plus ancien est recalculé (4 : catégorie EVENT des produits Archie, CA payé ; 3 : événements reconnus au libellé ; 2 : « De … à … », espaces dans les dates, avoirs par type de ligne, frais d'installation en ligne libre)
+export const REGLE_CA = 5; // version du calcul : un instantané plus ancien est recalculé (5 : reste à facturer du mois en cours rangé dans les natures qui manquent ; 4 : catégorie EVENT des produits Archie, CA payé ; 3 : événements reconnus au libellé ; 2 : « De … à … », espaces dans les dates, avoirs par type de ligne, frais d'installation en ligne libre)
 export const DEBUT_LECTURE = '2025-09-01'; // factures lues depuis cette date : certains loyers de 2026 sont facturés des mois à l'avance (CAPGEMINI : janvier facturé le 31/10/2025)
 export const PREMIER_MOIS = '2026-01';
 export const HORIZON_MOIS = 12;
@@ -162,7 +162,7 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
   const catClient = new Map();
   for (const a of [...abos].sort((x, y) => (x.prix_remise ?? x.prix ?? 0) - (y.prix_remise ?? y.prix ?? 0))) catClient.set(a.cle, a.cat);
 
-  const reel = {}, facture = {}, matrice = {}, facCli = {}, clients = new Map();
+  const reel = {}, facture = {}, matrice = {}, facCli = {}, facNat = {}, clients = new Map();
   const ajouter = (T, m, bat, nat, v) => { ((T[m] ??= {})[bat] ??= {})[nat] = (T[m][bat][nat] || 0) + v; };
   const client = (cle, nom, bat) => { if (!clients.has(cle)) clients.set(cle, { nom, bat, m: {} }); return clients.get(cle); };
 
@@ -195,7 +195,7 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
       ajouter(reel, m, bat, nat, v);
       if (estPaye) ajouter(paye, m, bat, 'paye', v);
       (matrice[mDoc] ??= {})[m] = (matrice[mDoc]?.[m] || 0) + v;
-      if (ABO.has(nat)) ((facCli[cle] ??= {})[m] = (facCli[cle][m] || 0) + v);
+      if (ABO.has(nat)) { ((facCli[cle] ??= {})[m] = (facCli[cle][m] || 0) + v); const fn = ((facNat[cle] ??= {})[m] ??= {}); fn[nat] = (fn[nat] || 0) + v; }
       if (dansFenetre.has(m)) (c.m[m] ??= [0, 0])[0] += v;
     }
   }
@@ -279,7 +279,10 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
       }
       const aFacturer = manque - (explique[cle + '|' + m] || 0); // mois déjà facturé au prix remisé : rien à attendre de plus
       if (aFacturer <= 0.5) continue;
-      for (const [nat, v] of Object.entries(e.parNat)) ajouter(restant, m, e.bat, nat, aFacturer * v / e.total);
+      // le reste à facturer va aux natures qui manquent (options facturées après coup, loyer déjà facturé d'avance) ; à défaut, au prorata de l'estimé
+      const fn = facNat[cle]?.[m] || {}, manqueNat = Object.fromEntries(Object.entries(e.parNat).map(([nat, v]) => [nat, Math.max(0, v - (fn[nat] || 0))]));
+      const totalManque = Object.values(manqueNat).reduce((a, x) => a + x, 0);
+      for (const [nat, v] of Object.entries(e.parNat)) ajouter(restant, m, e.bat, nat, totalManque > 0.005 ? aFacturer * manqueNat[nat] / totalManque : aFacturer * v / e.total);
       const c = client(cle, e.nom, e.bat);
       if (dansFenetre.has(m)) (c.m[m] ??= [0, 0])[1] += aFacturer;
     }

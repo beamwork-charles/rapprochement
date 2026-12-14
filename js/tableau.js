@@ -7,7 +7,7 @@
 import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261214-1';
 import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261207-1';
 import { installerRelances } from './relance-ui.js?v=20261207-1';
-import { calculerCA, REGLE_CA, DEBUT_LECTURE, LECTURE_CA, NATURES, NATURES_ABO, NATURES_ADD, total as totalCA, moisSuivant } from './ca.js?v=20261214-9';
+import { calculerCA, REGLE_CA, DEBUT_LECTURE, LECTURE_CA, NATURES, NATURES_ABO, NATURES_ADD, total as totalCA, moisSuivant } from './ca.js?v=20261214-10';
 
 const C = window.CONFIG || {};
 const $ = (s) => document.querySelector(s);
