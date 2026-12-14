@@ -7,7 +7,7 @@
 //   CA additionnel des mois à venir : moyenne des 3 derniers mois complets, affichée à part.
 import { BATIMENTS, categorie, prixNetAu } from './occupation.js?v=20261214-1';
 
-export const REGLE_CA = 1; // version du calcul : un instantané plus ancien est recalculé
+export const REGLE_CA = 2; // version du calcul : un instantané plus ancien est recalculé (2 : « De … à … », espaces dans les dates, avoirs par type de ligne, frais d'installation en ligne libre)
 export const DEBUT_LECTURE = '2025-09-01'; // factures lues depuis cette date : certains loyers de 2026 sont facturés des mois à l'avance (CAPGEMINI : janvier facturé le 31/10/2025)
 export const PREMIER_MOIS = '2026-01';
 export const HORIZON_MOIS = 12;
@@ -78,7 +78,8 @@ export function ventiler(debut, fin, montant) {
   return out;
 }
 
-const RE_PERIODE = /du\s+(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})\s+(?:à|au|a|-)\s+(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/i;
+// « Du » ou « De », espaces tolérés autour des séparateurs : « Du 04-06-2026 à 30-06- 2026 » (BYOMA), « De 01/01/2026 à 31/01/2026 » (UMAN)
+const RE_PERIODE = /d[ue]\s+(\d{1,2})\s*[\/.-]\s*(\d{1,2})\s*[\/.-]\s*(\d{4})\s+(?:à|au|a|-)\s+(\d{1,2})\s*[\/.-]\s*(\d{1,2})\s*[\/.-]\s*(\d{4})/i;
 // « du 1er février au 28 février », « du 01er janvier au 31 janvier 2026 » : mois en toutes lettres, année souvent absente
 const MOIS_FR = '(janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[ûu]t|septembre|octobre|novembre|d[ée]cembre)';
 const RE_PERIODE_MOIS = new RegExp(`du\\s+(?:le\\s+)?(\\d{1,2})(?:er)?\\s+${MOIS_FR}(?:\\s+(\\d{4}))?\\s+(?:à|au|a|-)\\s+(?:le\\s+)?(\\d{1,2})(?:er)?\\s+${MOIS_FR}(?:\\s+(\\d{4}))?`, 'i');
@@ -163,6 +164,8 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
     // loyer saisi à la main (ligne libre ou « achat ») : le libellé nomme le contrat et donne la période
     if (type !== 'booking' && periode.lue && RE_LOYER.test(libelle || '')) return categorie({ nom: libelle }, false);
     if (TYPE_NATURE[type]) return TYPE_NATURE[type];
+    // frais d'installation saisis en ligne libre : du CA, rangé avec les autres frais d'installation (les dépôts de garantie sont exclus plus haut)
+    if (/frais\s+d.\s*installation/i.test(libelle || '')) return 'frais';
     // ligne libre avec une période (« Du 01/03/2027 au 09/03/2027 »), pour un client qui a des abonnements : un loyer facturé à la main
     if (periode.lue && catClient.has(cle)) return catClient.get(cle);
     return 'autres_fact';
@@ -207,7 +210,8 @@ export function calculerCA(D, aujourdhui, { premier = PREMIER_MOIS, horizon = HO
     for (const l of a.l) {
       if (estDG(l)) continue;
       if (a.o) credite.set(a.sp + '|' + a.o, (credite.get(a.sp + '|' + a.o) || 0) + l[1]);
-      const meme = orig.find((o) => l[4] && o[4] === l[4]) || orig.find((o) => o[5] && o[5] === l[5] && o[0] === l[0]) || orig.find((o) => o[0] === l[0] && Math.abs(o[1] - l[1]) < 0.01);
+      // même abonnement ET même type d'abord : des frais d'installation rattachés à l'abonnement ne doivent pas annuler le loyer (BYOMA, juin 2026)
+      const meme = orig.find((o) => l[4] && o[4] === l[4] && o[0] === l[0]) || orig.find((o) => o[5] && o[5] === l[5] && o[0] === l[0]) || orig.find((o) => o[0] === l[0] && Math.abs(o[1] - l[1]) < 0.01) || orig.find((o) => l[4] && o[4] === l[4]);
       // sans période sur la ligne d'origine : le jour de la facture annulée (un avoir de décembre sur un événement de novembre)
       if (meme) { const p = periodeDe(meme, a.od || a.d); compter(a, [meme[0], l[1], meme[2], meme[3], meme[4], meme[5]], p, nature(meme, cle, p), -1); continue; }
       const p = periodeDe(l, a.d);
