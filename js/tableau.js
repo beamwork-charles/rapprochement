@@ -914,9 +914,11 @@ function etatZone(code, bat) {
 /** Nombre de libres et d'occupés d'un étage (en bureaux, comme le classeur) ; postes de co-résident à part. */
 function comptesEtage(e, bat) {
   let occupes = 0, libres = 0;
+  const vus = new Set(); // un bureau Archie dessiné en plusieurs pièces (z.ref, ex. D600) ne compte qu'une fois
   for (const z of e.bureaux) {
     if (z.code.startsWith('ZONE:')) continue;
-    const st = etatZone(z.code, bat)?.statut; const nb = nbBureauxZone(z.code);
+    if (z.ref) { if (vus.has(z.ref)) continue; vus.add(z.ref); }
+    const st = etatZone(z.ref || z.code, bat)?.statut; const nb = nbBureauxZone(z.ref || z.code);
     if (st === 'occupe' || st === 'se_libere') occupes += nb; else if (st === 'libre' || st === 'arrive') libres += nb;
   }
   for (const code of e.absents || []) {
@@ -930,7 +932,7 @@ function comptesEtage(e, bat) {
 function absentsPlan(P) {
   const D = OCC?.inst?.donnees; const par = new Map(); if (!D) return par;
   const space = BATIMENTS.find((b) => b.code === P.batiment)?.space;
-  const vus = new Set(P.etages.flatMap((e) => e.bureaux.flatMap((z) => codes(z.code))));
+  const vus = new Set(P.etages.flatMap((e) => e.bureaux.flatMap((z) => codes(z.ref || z.code))));
   for (const u of D.unites.filter((x) => x.space === space)) {
     const cs = codes(u.nom); if (!cs.length || cs.some((c) => vus.has(c))) continue;
     const n = Number(cs[0].charAt(1));
@@ -947,17 +949,18 @@ function dessinEtage(e, bat, occ) {
     if (z.code.startsWith('ZONE:')) { // zone sans bureau (hot desking) : neutre, non cliquable
       return `<g class="zone"><path d="${esc(z.d)}" fill="#ECE7F6"/><text x="${lx}" y="${ly}" text-anchor="middle" dominant-baseline="central" fill="#5B21B6" style="font-size:5.5px">${esc(z.code.slice(5))}</text></g>`;
     }
-    const s = etatZone(z.code, bat);
+    // z.ref : bureau Archie d'une pièce qui n'a pas son propre code (TB4 6e étage, tout l'étage = D600)
+    const s = etatZone(z.ref || z.code, bat);
     const st = s?.statut || (occ ? 'inconnu' : 'attente');
     const [fond, encre] = PLAN_COUL[st];
-    const cle = `${bat}|${z.code}`;
+    const cle = `${bat}|${z.ref || z.code}`;
     const etiq = String(z.code).replace(/^[A-D](?=\d)/, '');
     const larg = Number(z.larg) || 20, haut = Number(z.haut) || 12;
     const fs = Math.max(4.2, Math.min(8, (larg / Math.max(3, etiq.length)) * 1.5, haut * 0.45));
     // nom du client sous le code quand la place le permet, raccourci à la largeur du bureau
     const max = Math.floor(larg / (fs * 0.33));
     const nomClient = s?.client && haut > fs * 2.6 && larg > 22 ? (s.client.length > max ? s.client.slice(0, Math.max(4, max) - 1) + '…' : s.client) : '';
-    const titre = `${z.code} · ${PLAN_STATUTS[st]}${s?.client ? ' · ' + s.client : ''}`;
+    const titre = `${z.code}${z.ref && z.ref !== z.code ? ` (${z.ref})` : ''} · ${PLAN_STATUTS[st]}${s?.client ? ' · ' + s.client : ''}`;
     return `<g class="pz${PLAN_CHOIX === cle ? ' choisi' : ''}" data-pz="${esc(cle)}" data-st="${st}" data-q="${esc((z.code + ' ' + (s?.client || '')).toLowerCase())}"><title>${esc(titre)}</title>
       <path d="${esc(z.d)}" fill="${fond}"${st === 'inconnu' ? ' class="inconnu"' : ''}/>
       <text x="${lx}" y="${(ly - (nomClient ? fs * 0.35 : 0)).toFixed(1)}" text-anchor="middle" dominant-baseline="central" font-weight="650" fill="${encre}" style="font-size:${fs.toFixed(1)}px">${esc(etiq)}</text>${nomClient ? `
@@ -978,7 +981,7 @@ function vuePlan() {
   const occ = OCC?.inst?.donnees;
   const ABS = absentsPlan(P);
   const etages = P.etages.map((e) => ({ ...e, absents: ABS.get(numEtage(e.titre)) || [] }));
-  let h = tete('Plan', 'Plans des étages d\'après le plan d\'occupation The Bureau, colorés selon l\'occupation Archie. Cliquez un bureau pour le détail.',
+  let h = tete('Plan', 'Plans des étages d\'après les plans retravaillés de décembre 2026, colorés selon l\'occupation Archie. Cliquez un bureau pour le détail.',
     OCC ? fraicheur(OCC.inst?.calcule_le, OCC.maj, OCC.erreurMaj, 'b-occ-actualiser', OCC.progression) : '');
   const tot = etages.reduce((a, e) => { const c = comptesEtage(e, P.batiment); return { o: a.o + c.occupes, l: a.l + c.libres }; }, { o: 0, l: 0 });
   h += `<div class="filtres">
