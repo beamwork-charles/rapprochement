@@ -32,7 +32,8 @@ const ONGLETS = [
 
 let sb = null, PRENOM = '', ONGLET = 'recouvrement';
 let REC = null; // { R, chargement, maj, erreur, erreurMaj, dernierEssai }
-let TRI = 'retard', Q = '', NIV_F = 'tous', VOIR_PARTIS = false; // recouvrement : tri, recherche, niveau selon le retard, clients partis affichés
+let TRI = 'retard', Q = '', NIV_F = 'tous', ABO_F = 'avec'; // recouvrement : tri, recherche, niveau selon le retard, abonnement en cours (avec / sans / tous)
+let DATE_DU = '', DATE_AU = '', CAL = null; // recouvrement : période de facture (AAAA-MM-JJ, bornes incluses) ; CAL = petit calendrier ouvert { mois, debut }
 let OCC = null; // { inst: { calcule_le, par, donnees }, chargement, maj, progression, erreur, erreurMaj }
 // Filtre bâtiment commun à tous les onglets (demande de Charles, 30/11/2026) : choisi dans un onglet, il vaut partout,
 // chiffres du haut compris, et reste choisi à la visite suivante.
@@ -276,27 +277,114 @@ function rendu() {
 
 /** Code du bâtiment d'une facture ou d'un avoir, d'après son site (« 25 rue du 4 Septembre » → TB3). */
 const batDuSite = (site) => BATIMENTS.find((b) => b.nom.toLowerCase() === String(site || '').trim().toLowerCase())?.code || null;
-/** Clients du recouvrement limités au bâtiment choisi : seules leurs factures (et avoirs) de ce bâtiment comptent. */
+/** Facture dans la période de facture choisie (bornes incluses) ; une facture sans date n'y est jamais. */
+const dansPeriode = (f) => (!DATE_DU && !DATE_AU) || (Boolean(f.date) && (!DATE_DU || f.date >= DATE_DU) && (!DATE_AU || f.date <= DATE_AU));
+/** Clients du recouvrement limités au bâtiment et à la période de facture choisis : seules ces factures comptent
+ *  (les avoirs suivent le bâtiment, pas la période : ils peuvent solder n'importe quelle facture du client). */
 function clientsRec(R) {
-  if (BAT === 'tous') return R.clients;
+  if (BAT === 'tous' && !DATE_DU && !DATE_AU) return R.clients;
   return R.clients.map((c) => {
-    const factures = c.factures.filter((f) => batDuSite(f.site) === BAT);
+    const factures = c.factures.filter((f) => (BAT === 'tous' || batDuSite(f.site) === BAT) && dansPeriode(f));
     if (!factures.length) return null;
-    const avoirs = (c.avoirs || []).filter((a) => batDuSite(a.site) === BAT);
+    if (BAT === 'tous' && factures.length === c.factures.length) return c;
+    const avoirs = (c.avoirs || []).filter((a) => BAT === 'tous' || batDuSite(a.site) === BAT);
     const total = Math.round(factures.reduce((s, f) => s + Number(f.reste || 0), 0) * 100) / 100;
     const total_avoirs = Math.round(avoirs.reduce((s, a) => s + Number(a.reste || 0), 0) * 100) / 100;
-    // un même bâtiment = une même société : l'avoir peut solder l'impayé jusqu'à son montant
-    const imputables = Math.min(total, total_avoirs);
-    return { ...c, factures, avoirs, sites: [BATIMENTS.find((b) => b.code === BAT).nom], total, total_avoirs, avoirs_imputables: imputables,
+    // un même bâtiment = une même société : l'avoir peut solder l'impayé jusqu'à son montant ; tous bâtiments : la part
+    // imputable calculée par la fonction « suivi » (sociétés comprises), plafonnée au reste dû des factures retenues
+    const imputables = BAT === 'tous' ? Math.min(total, c.avoirs_imputables || 0) : Math.min(total, total_avoirs);
+    return { ...c, factures, avoirs, sites: BAT === 'tous' ? c.sites : [BATIMENTS.find((b) => b.code === BAT).nom], total, total_avoirs, avoirs_imputables: imputables,
       couverture: imputables >= total - 0.01 && total > 0 ? 'totale' : imputables > 0.005 ? 'partielle' : null,
       retard_max: Math.max(...factures.map((f) => f.retard ?? (f.echeance ? jours(R.aujourdhui, f.echeance) : 0))),
       niveau_retard: Math.max(...factures.map((f) => f.niveau_retard || 0)) };
   }).filter(Boolean);
 }
+// ---------------------------------------------------------------------------- période de facture (petit calendrier)
+// Demande de Charles (15/12/2026) : choisir une période de facture avec un petit calendrier. Un premier clic fixe le début,
+// un second la fin ; raccourcis (ce mois-ci, mois dernier…), clic sur le nom du mois = tout le mois, saisie directe possible.
+const MOIS_FR = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const pad2 = (n) => String(n).padStart(2, '0');
+const finMois = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate(); // m de 1 à 12
+const moisEntier = (y, m) => [`${y}-${pad2(m)}-01`, `${y}-${pad2(m)}-${pad2(finMois(y, m))}`];
+const decalerMois = (ym, n) => { let y = Number(ym.slice(0, 4)), m = Number(ym.slice(5, 7)) + n; while (m < 1) { m += 12; y--; } while (m > 12) { m -= 12; y++; } return `${y}-${pad2(m)}`; };
+const aujRec = () => REC?.R?.aujourdhui || new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date());
+function raccourcisPeriode(auj) {
+  const y = Number(auj.slice(0, 4)), m = Number(auj.slice(5, 7)), fin = moisEntier(y, m)[1];
+  const prec = decalerMois(auj.slice(0, 7), -1);
+  return [['Ce mois-ci', ...moisEntier(y, m)], ['Mois dernier', ...moisEntier(Number(prec.slice(0, 4)), Number(prec.slice(5, 7)))],
+    ['3 derniers mois', decalerMois(auj.slice(0, 7), -2) + '-01', fin], ['6 derniers mois', decalerMois(auj.slice(0, 7), -5) + '-01', fin],
+    [`Année ${y}`, `${y}-01-01`, `${y}-12-31`], [`Année ${y - 1}`, `${y - 1}-01-01`, `${y - 1}-12-31`]];
+}
+function libPeriode() {
+  if (!DATE_DU && !DATE_AU) return 'Toutes les dates de facture';
+  if (DATE_DU && DATE_AU) return DATE_DU === DATE_AU ? `Factures du ${dfr(DATE_DU)}` : `Factures du ${dfr(DATE_DU)} au ${dfr(DATE_AU)}`;
+  return DATE_DU ? `Factures depuis le ${dfr(DATE_DU)}` : `Factures jusqu'au ${dfr(DATE_AU)}`;
+}
+function periodeHtml() {
+  const actif = Boolean(DATE_DU || DATE_AU);
+  let h = `<button class="choix-f per-btn ${actif ? 'actif' : ''}" data-per="ouvrir" title="Filtrer par date de facture">${esc(libPeriode())}</button>`
+    + (actif ? '<button class="per-x" data-per="effacer" title="Toutes les dates de facture">×</button>' : '');
+  if (!CAL) return h;
+  const auj = aujRec(), y = Number(CAL.mois.slice(0, 4)), m = Number(CAL.mois.slice(5, 7));
+  const decal = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7; // semaine commençant le lundi
+  const du = CAL.debut || DATE_DU, au = CAL.debut ? CAL.debut : DATE_AU;
+  let cases = '<span></span>'.repeat(decal);
+  for (let d = 1; d <= finMois(y, m); d++) {
+    const j = `${y}-${pad2(m)}-${pad2(d)}`;
+    const cl = [j === auj ? 'auj' : '', du && au && j >= du && j <= au ? 'dans' : '', j === du || j === au ? 'borne' : ''].filter(Boolean).join(' ');
+    cases += `<button class="${cl}" data-per="jour" data-j="${j}">${d}</button>`;
+  }
+  return h + `<div class="per-pop">
+    <div class="per-raccourcis">${raccourcisPeriode(auj).map(([l, a, b]) => `<button data-per="raccourci" data-du="${a}" data-au="${b}" class="${a === DATE_DU && b === DATE_AU ? 'on' : ''}">${esc(l)}</button>`).join('')}
+      <button data-per="effacer" class="${actif ? '' : 'on'}">Toutes les dates</button></div>
+    <div class="per-cal">
+      <div class="per-tete"><button data-per="prec" title="Mois précédent">‹</button><button data-per="mois" title="Choisir tout le mois">${MOIS_FR[m - 1]} ${y}</button><button data-per="suiv" title="Mois suivant">›</button></div>
+      <div class="per-jours">${['lu', 'ma', 'me', 'je', 've', 'sa', 'di'].map((x) => `<span class="js">${x}</span>`).join('')}${cases}</div>
+      <p class="per-aide">${CAL.debut ? `Début : ${dfr(CAL.debut)}. Cliquez la date de fin.` : 'Cliquez la date de début, puis la date de fin.'}</p>
+      <div class="per-saisie"><label>Du <input type="date" data-per="du" value="${DATE_DU}"></label><label>au <input type="date" data-per="au" value="${DATE_AU}"></label></div>
+    </div></div>`;
+}
+const majPeriode = () => {
+  const z = $('#periode'); if (!z) return;
+  z.innerHTML = periodeHtml();
+  // calendrier gardé dans l'écran : décalé vers la gauche s'il dépasse à droite
+  const p = z.querySelector('.per-pop'); if (p) { const r = p.getBoundingClientRect(); if (r.right > window.innerWidth - 8) p.style.left = `${Math.round(window.innerWidth - 8 - r.right)}px`; }
+};
+document.addEventListener('click', (e) => {
+  const z = $('#periode');
+  if (!z) return;
+  if (!z.contains(e.target)) { if (CAL) { CAL = null; majPeriode(); } return; }
+  const b = e.target.closest('[data-per]'); if (!b || b.tagName === 'INPUT') return;
+  const fixer = (du, au) => { DATE_DU = du; DATE_AU = au; CAL = null; rendu(); };
+  switch (b.dataset.per) {
+    case 'ouvrir': CAL = CAL ? null : { mois: (DATE_DU || aujRec()).slice(0, 7), debut: '' }; return majPeriode();
+    case 'effacer': return fixer('', '');
+    case 'raccourci': return fixer(b.dataset.du, b.dataset.au);
+    case 'prec': case 'suiv': CAL.mois = decalerMois(CAL.mois, b.dataset.per === 'prec' ? -1 : 1); return majPeriode();
+    case 'mois': return fixer(...moisEntier(Number(CAL.mois.slice(0, 4)), Number(CAL.mois.slice(5, 7))));
+    case 'jour': {
+      const j = b.dataset.j;
+      if (!CAL.debut) { CAL.debut = j; return majPeriode(); }
+      return fixer(...[CAL.debut, j].sort());
+    }
+  }
+});
+document.addEventListener('change', (e) => {
+  const i = e.target.closest('#periode input[data-per]'); if (!i) return;
+  if (i.dataset.per === 'du') DATE_DU = i.value; else DATE_AU = i.value;
+  if (DATE_DU && DATE_AU && DATE_DU > DATE_AU) [DATE_DU, DATE_AU] = [DATE_AU, DATE_DU];
+  CAL = null; rendu();
+});
+
 // Liste, colonnes et règles identiques à l'écran « Relances » de l'outil de Patrick (demande de Charles, 02/12/2026) :
 // mêmes clients (exclus affichés et signalés, clients partis à part), même relance proposée, mêmes rappels Archie.
 const NIV_REC = [['tous', 'Tous les niveaux'], ['5', 'Niveau 5 · ultime'], ['4', 'Niveau 4'], ['3', 'Niveau 3'], ['2', 'Niveau 2'], ['1', 'Niveau 1']];
 const actifsRec = (L) => L.filter((c) => !c.exclu && !c.parti);
+// filtre « abonnement en cours » (demande de Charles, 15/12/2026) : « avec » = la liste des relances (par défaut),
+// « sans » = clients sans abonnement en cours dans Archie (plus relancés), « tous » = les deux
+const filtreAbo = (L) => (ABO_F === 'sans' ? L.filter((c) => c.parti) : ABO_F === 'avec' ? L.filter((c) => !c.parti) : L);
+const OPT_ABO = (tous) => { const n = tous.filter((c) => c.parti).length;
+  return [['avec', `Avec abonnement en cours (${tous.length - n})`], ['sans', `Sans abonnement en cours (${n})`], ['tous', `Tous les clients (${tous.length})`]]; };
 
 function vueRecouvrement() {
   if (!REC || (REC.chargement && !REC.R)) return attente();
@@ -304,29 +392,33 @@ function vueRecouvrement() {
   let h = tete('Recouvrement', 'Clients en retard de paiement et relance proposée : la même liste que l\'écran Relances de l\'outil de Patrick.', fraicheur(R?.calcule_le, REC.maj, REC.erreurMaj, 'b-actualiser'));
   if (REC.erreur && !R) return h + `<div class="empty">Chargement impossible : ${esc(REC.erreur)}</div>`;
   if (!R) return h + `<div class="empty">Lecture d'Archie en cours…</div>`;
-  const tous = clientsRec(R), actifs = actifsRec(tous);
-  const partis = tous.filter((c) => c.parti), exclus = tous.filter((c) => c.exclu && !c.parti);
+  const tous = clientsRec(R), base = filtreAbo(tous);
+  // chiffres clés selon le filtre : « avec » = clients à relancer (exclus à part, comme avant) ; « sans » et « tous » = clients affichés
+  const cibles = ABO_F === 'avec' ? actifsRec(base) : base;
+  const exclus = base.filter((c) => c.exclu && !c.parti);
   const somme = (L) => L.reduce((s, c) => s + c.total, 0);
-  const A = actifs.filter((c) => c.avoirs?.length);
+  const A = cibles.filter((c) => c.avoirs?.length);
   h += kpis([
-    { l: 'Clients à relancer', v: String(actifs.length), s: `${actifs.reduce((s, c) => s + c.factures.length, 0)} factures` },
-    { l: 'Restant dû', v: eur0(somme(actifs)), c: 'neg' },
+    { l: ABO_F === 'sans' ? 'Clients sans abonnement en cours' : ABO_F === 'tous' ? 'Clients en retard' : 'Clients à relancer', v: String(cibles.length), s: `${(() => { const n = cibles.reduce((s, c) => s + c.factures.length, 0); return `${n} facture${n > 1 ? 's' : ''}`; })()}${ABO_F === 'sans' ? ' · non relancés' : ''}` },
+    { l: 'Restant dû', v: eur0(somme(cibles)), c: 'neg' },
     { l: 'Exclus · ne pas relancer', v: String(exclus.length), s: exclus.length ? eur0(somme(exclus)) : '' },
     { l: 'Avoirs disponibles', v: eur0(A.reduce((s, c) => s + (c.total_avoirs || 0), 0)), s: (() => { const n = A.filter((c) => c.couverture === 'totale').length; return `${A.length} client${A.length > 1 ? 's' : ''}${n ? ` · ${n} entièrement couvert${n > 1 ? 's' : ''}` : ''}`; })() },
   ]);
-  // factures des clients à relancer, par niveau selon le retard (même tableau que l'outil de Patrick)
-  const F = actifs.flatMap((c) => c.factures);
+  // factures des clients retenus, par niveau selon le retard (même tableau que l'outil de Patrick)
+  const F = cibles.flatMap((c) => c.factures);
   h += `<div class="niveaux">${[1, 2, 3, 4, 5].map((n) => { const L = F.filter((f) => f.niveau_retard === n); return `<div class="nv${NIV_F === String(n) ? ' on' : ''}" data-niv="${n}"><div class="l">${esc(libNiveau(n))}</div><div class="v">${L.length} facture${L.length > 1 ? 's' : ''}</div><div class="s">${eur0(L.reduce((s, f) => s + Number(f.reste || 0), 0))}</div></div>`; }).join('')}</div>`;
   h += `<p class="note envoi">Prochain créneau automatique : ${R.creneau ? `${dfr(R.creneau)} à 8 h` : '—'}${R.actives ? '' : ' · envoi automatique désactivé : les relances partent à la main (bouton Relancer)'}${R.hors?.factures ? ` · hors périmètre (échues avant le 01/09/2026) : ${R.hors.factures} facture${R.hors.factures > 1 ? 's' : ''}, ${eur0(R.hors.total)}` : ''}.</p>`;
   h += `<div class="filtres"><input class="search" id="q" placeholder="Client, email, facture…" value="${esc(Q)}">
     ${choix('BAT', BAT, OPT_BATS())}
+    <div class="periode" id="periode">${periodeHtml()}</div>
+    ${choix('ABO_REC', ABO_F, OPT_ABO(tous))}
     ${choix('NIV_REC', NIV_F, NIV_REC)}
     ${choix('TRI', TRI, [['retard', 'Trier par retard'], ['montant', 'Trier par montant'], ['relances', 'Trier par relances']])}
     <span class="compte-res" id="rec-compte"></span></div>
     <div class="selbar" id="rel-sel">${RU.barreSel()}</div>
     <div class="tablewrap"><table class="rec"><thead><tr><th class="c-sel"><input type="checkbox" class="cb" id="rel-tout" onchange="A.selTout(this.checked)" title="Cocher les clients affichés à relancer aujourd'hui (avec un contact, impayé non couvert par un avoir)"></th><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th><th class="num">Action</th></tr></thead><tbody id="corps"></tbody></table></div>
-    ${partis.length ? `<p class="note">${partis.length} client${partis.length > 1 ? 's' : ''} sans abonnement en cours, non relancé${partis.length > 1 ? 's' : ''} : ${eur0(somme(partis))}${partis.some((c) => c.couverture === 'totale') ? `, dont ${partis.filter((c) => c.couverture === 'totale').length} entièrement couvert(s) par un avoir` : ''}.
-      <button class="lienbtn" id="b-partis">${VOIR_PARTIS ? 'masquer' : 'voir la liste'}</button></p>` : ''}
+    ${(() => { if (!DATE_DU && !DATE_AU) return ''; const n = R.clients.reduce((s, c) => s + c.factures.filter((f) => !f.date).length, 0);
+      return n ? `<p class="note">${n} facture${n > 1 ? 's' : ''} sans date de facture enregistrée, donc hors période : cliquez « Actualiser » pour relire les dates dans Archie.</p>` : ''; })()}
     <p class="note">La relance proposée suit les relances envoyées par l'outil ; les rappels automatiques d'Archie sont indiqués à part.</p>
     <div style="height:60px"></div>`;
   return h;
@@ -336,17 +428,18 @@ function lignes() {
   const R = REC?.R; if (!R || !$('#corps')) return;
   const tous = clientsRec(R), actifs = actifsRec(tous);
   const q = Q.trim().toLowerCase();
-  const L = tous.filter((c) => (!c.parti || VOIR_PARTIS) && (NIV_F === 'tous' || c.niveau_retard === Number(NIV_F))
+  const L = filtreAbo(tous).filter((c) => (NIV_F === 'tous' || c.niveau_retard === Number(NIV_F))
     && (!q || [c.client, c.manager, c.manager_email, ...(c.contacts || []), ...c.factures.map((f) => f.ref)].join(' ').toLowerCase().includes(q)));
   const cle = { retard: (c) => c.retard_max, montant: (c) => c.total, relances: (c) => c.relances.length };
   // clients à relancer d'abord, puis exclus, puis clients partis (comme l'outil de Patrick, qui grise les deux derniers)
   const rang = (c) => (c.parti ? 2 : c.exclu ? 1 : 0);
   L.sort((a, b) => rang(a) - rang(b) || cle[TRI](b) - cle[TRI](a) || b.retard_max - a.retard_max);
-  const nA = L.filter((c) => !c.exclu && !c.parti).length;
-  $('#rec-compte').textContent = nA === actifs.length ? `${actifs.length} clients à relancer` : `${nA} sur ${actifs.length} clients à relancer`;
+  const nA = L.filter((c) => !c.exclu && !c.parti).length, nS = L.filter((c) => c.parti).length;
+  $('#rec-compte').textContent = ABO_F === 'sans' ? `${nS} client${nS > 1 ? 's' : ''} sans abonnement en cours, non relancé${nS > 1 ? 's' : ''}`
+    : (nA === actifs.length ? `${actifs.length} clients à relancer` : `${nA} sur ${actifs.length} clients à relancer`) + (ABO_F === 'tous' && nS ? ` · ${nS} sans abonnement en cours` : '');
   VISIBLES = new Set(L.filter((c) => c.group_uuid).map((c) => c.group_uuid));
   $('#corps').innerHTML = L.length ? L.map((c) => ligne(c, R)).join('')
-    : `<tr><td colspan="8" class="empty">${tous.length ? 'Aucun client ne correspond.' : 'Aucune facture en retard.'}</td></tr>`;
+    : `<tr><td colspan="8" class="empty">${tous.length ? 'Aucun client ne correspond.' : DATE_DU || DATE_AU ? 'Aucune facture en retard dans cette période.' : 'Aucune facture en retard.'}</td></tr>`;
   const t = $('#rel-tout'); if (t) { const A = RU.aCocher(); t.disabled = !A.length; }
   RU.majSel();
 }
@@ -372,7 +465,7 @@ function proposeeRec(c, R) {
 function ligne(c, R) {
   // même ligne que l'écran Relances de l'outil de Patrick (demande de Charles, 04/12/2026) : une facture par ligne,
   // retard en clair, boutons Relancer / Historique / Exclure dans la colonne Action
-  const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span> · ${esc(f.site)} · éch. ${dfr(f.echeance)} · ${eur(f.reste)}</div>`).join('')
+  const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span>${f.date ? ` du ${dfr(f.date)}` : ''} · ${esc(f.site)} · éch. ${dfr(f.echeance)} · ${eur(f.reste)}</div>`).join('')
     + (c.factures.length > 6 ? `<div class="sub">+ ${c.factures.length - 6} autre(s)</div>` : '');
   const etiquettes = (c.particulier ? '<span class="tag">Particulier : pas de frais de 40 €</span>' : '')
     + (c.parti ? `<span class="tag gris">${esc(MOTIF_PARTI)} : non relancé</span>` : '')
@@ -399,6 +492,7 @@ function ligne(c, R) {
 const FILTRES = {
   TRI: [(v) => (TRI = v), () => lignes()],
   NIV_REC: [(v) => (NIV_F = v), () => lignes()],
+  ABO_REC: [(v) => (ABO_F = v), () => rendu()],
   BAT: [(v) => { BAT = v; if (v !== 'tous') PLAN_BAT = v; try { localStorage.setItem('tb_bat', v); } catch { /* stockage indisponible */ } }, () => rendu()],
   OCC_STATUT: [(v) => (OCC_STATUT = v), () => lignesBureaux()],
   CLI_TRI: [(v) => (CLI_TRI = v), () => lignesClients()],
@@ -413,9 +507,8 @@ document.addEventListener('change', (e) => {
   poser(s.value); s.classList.toggle('actif', s.selectedIndex > 0); rafraichir();
 });
 document.addEventListener('click', (e) => {
-  const t = e.target.closest('#b-ca-actualiser, #b-ca-tout, #b-ca-export, #b-actualiser, #b-occ-actualiser, [data-fiche], [data-pbat], [data-pz], #b-fermer-detail, #b-partis, [data-niv]');
+  const t = e.target.closest('#b-ca-actualiser, #b-ca-tout, #b-ca-export, #b-actualiser, #b-occ-actualiser, [data-fiche], [data-pbat], [data-pz], #b-fermer-detail, [data-niv]');
   if (!t) return;
-  if (t.id === 'b-partis') { VOIR_PARTIS = !VOIR_PARTIS; rendu(); return; }
   if (t.dataset.niv) { NIV_F = NIV_F === t.dataset.niv ? 'tous' : t.dataset.niv; rendu(); return; }
   if (t.dataset.pbat) { PLAN_BAT = t.dataset.pbat; PLAN_CHOIX = null; if (BAT !== 'tous') { BAT = PLAN_BAT; try { localStorage.setItem('tb_bat', BAT); } catch { /* stockage indisponible */ } } rendu(); return; }
   if (t.dataset.pz) { PLAN_CHOIX = PLAN_CHOIX === t.dataset.pz ? null : t.dataset.pz; afficherChoixPlan(); return; }

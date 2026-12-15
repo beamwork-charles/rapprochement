@@ -84,7 +84,7 @@ export async function enregistrer(sb, R) {
   const lignes = R.clients.flatMap((c) => c.factures.map((f) => ({
     group_uuid: c.group_uuid, client: c.client, particulier: c.particulier, exclu: Boolean(c.exclu || c.parti),
     motif_exclusion: c.exclu?.motif || (c.parti ? RL.MOTIF_PARTI : null),
-    facture_uuid: f.uuid, facture_ref: f.ref, space: f.space, site: f.site, echeance: f.echeance, reste: f.reste, retard: f.retard,
+    facture_uuid: f.uuid, facture_ref: f.ref, space: f.space, site: f.site, date_facture: f.date || null, echeance: f.echeance, reste: f.reste, retard: f.retard,
     niveau_atteint: f.niveau_atteint, niveau_selon_retard: f.niveau_retard,
     prochain_niveau: c.exclu || c.parti ? null : c.prochain_niveau, prochaine_date: c.exclu || c.parti ? null : c.prochaine_date,
     manager: f.manager || null, manager_email: f.manager_email || null, contacts: f.contacts || [], rappels_archie: f.rappels_archie || [],
@@ -110,7 +110,7 @@ export async function lireEnregistre(sb) {
     partis,
     factures: lignes.map((r) => ({
       uuid: r.facture_uuid, ref: r.facture_ref, space: r.space, site: r.site, client: r.client, group_uuid: r.group_uuid,
-      state: 'open', reste: Number(r.reste), echeance: r.echeance, type: r.particulier ? 'user' : 'group',
+      state: 'open', reste: Number(r.reste), date: r.date_facture || null, echeance: r.echeance, type: r.particulier ? 'user' : 'group',
       manager: r.manager || '', manager_email: r.manager_email || '', contacts: r.contacts || [], rappels_archie: r.rappels_archie || [],
     })),
   };

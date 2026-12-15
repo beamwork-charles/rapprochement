@@ -78,6 +78,31 @@ details.pli > div{margin-top:12px}
 .search:focus,.choix-f:focus{outline:2px solid #D1D5DB;outline-offset:0;border-color:#D1D5DB}
 .choix-f{border:1px solid var(--line);border-radius:8px;padding:7px 28px 7px 11px;background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%236B7280' stroke-width='1.5'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 10px center;appearance:none;-webkit-appearance:none;cursor:pointer;color:var(--ink2)}
 .choix-f.actif{border-color:var(--ink2);color:var(--ink)}
+/* période de facture : bouton + petit calendrier (recouvrement) */
+.periode{position:relative;display:inline-flex;align-items:center;gap:2px}
+.per-btn{font:inherit;text-align:left;white-space:nowrap}
+.per-x{border:0;background:none;color:var(--mute);font-size:17px;line-height:1;cursor:pointer;padding:4px 6px;border-radius:6px}
+.per-x:hover{background:var(--soft);color:var(--ink)}
+.per-pop{position:absolute;top:calc(100% + 6px);left:0;z-index:30;display:flex;gap:14px;background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:0 10px 30px rgba(17,24,39,.12);padding:12px}
+.per-raccourcis{display:flex;flex-direction:column;gap:2px;min-width:128px;border-right:1px solid var(--line2);padding-right:10px}
+.per-raccourcis button{font:inherit;font-size:13px;text-align:left;border:0;background:none;color:var(--ink2);padding:6px 8px;border-radius:6px;cursor:pointer;white-space:nowrap}
+.per-raccourcis button:hover{background:var(--soft)}
+.per-raccourcis button.on{background:var(--ink);color:#fff}
+.per-cal{width:238px}
+.per-tete{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+.per-tete button{font:inherit;border:0;background:none;cursor:pointer;color:var(--ink);padding:4px 8px;border-radius:6px}
+.per-tete button:hover{background:var(--soft)}
+.per-tete button[data-per="mois"]{font-weight:600;text-transform:capitalize}
+.per-jours{display:grid;grid-template-columns:repeat(7,1fr);gap:2px}
+.per-jours .js{font-size:11px;color:var(--faint);text-align:center;padding:2px 0}
+.per-jours button{font:inherit;font-size:13px;border:0;background:none;height:30px;border-radius:6px;cursor:pointer;color:var(--ink2)}
+.per-jours button:hover{background:var(--soft)}
+.per-jours button.auj{font-weight:700;color:var(--ink)}
+.per-jours button.dans{background:var(--blue-l);border-radius:0}
+.per-jours button.borne{background:var(--ink);color:#fff;border-radius:6px}
+.per-aide{font-size:12px;color:var(--mute);margin:8px 0 6px}
+.per-saisie{display:flex;gap:8px;font-size:12px;color:var(--mute)}
+.per-saisie input{font:inherit;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:3px 4px;width:108px;color:var(--ink2)}
 .compte-res{margin-left:auto;color:var(--mute);font-size:12.5px;white-space:nowrap}
 .segments{display:inline-flex;border:1px solid var(--line);border-radius:8px;padding:2px;gap:2px;background:#fff}
 .segments button{border:none;background:none;border-radius:6px;padding:5px 12px;color:var(--mute);font-weight:500}
@@ -310,6 +335,6 @@ svg.plan text{pointer-events:none;font-family:inherit}
 
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
-<script type="module" src="js/tableau.js?v=20261214-10"></script>
+<script type="module" src="js/tableau.js?v=20261215-1"></script>
 </body>
 </html>
