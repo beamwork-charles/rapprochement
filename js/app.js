@@ -22,6 +22,9 @@ const estMembre = (e) => String(e || '').toLowerCase().endsWith('@' + C.DOMAINE)
 let sb = null, USER = null, NOM = '', courant;
 let S = null; // état de l'écran
 let TAB = 'pret', SEL = new Set(), Q = '', HIDE = false, FILT = { verif: '', cote: '' }, OVR = {}, PICK = new Set();
+/** Période choisie dans « À vérifier » (dates AAAA-MM-JJ, vides = sans limite) : filtre les lignes par date d'opération. */
+let PER = { du: '', au: '' };
+const dansPeriode = (d) => (!PER.du || (d || '') >= PER.du) && (!PER.au || (d || '') <= PER.au);
 const TABS = { pret: 'Prêt à pointer', verif: 'À vérifier', cote: 'Mis de côté', deja: 'Déjà pointé' };
 const PB = { 'Facture à confirmer': 'confirmer', 'Montant insuffisant': 'partiel', 'Trop payé': 'trop', 'Doublon possible': 'doublon', 'Montant différent': 'different', 'Payeur inconnu': 'inconnu', 'Saisi dans Archie sans virement': 'archie', 'Avance à imputer': 'trop' };
 const SECTIONS = ['Saisi dans Archie sans virement', 'Avance à imputer']; // filtres qui ne concernent pas les lignes du relevé
@@ -839,12 +842,41 @@ function render() {
   <div class="ctl ${okCtl ? 'ok' : 'ko'}">Contrôle : ${S.lines.length} encaissements · ${eur(tot)} · <b>${okCtl ? 'tous répartis dans les 4 onglets ✓' : 'écart ' + eur(tot - totTabs)}</b></div>`;
   h += `<div class="tools"><input class="search" id="q" placeholder="Rechercher un client, une facture, un montant…" value="${esc(Q)}">
         <span id="chips"></span>
+        ${TAB === 'verif' ? periodeHtml() : ''}
         ${TAB === 'emails' ? '<button class="link" onclick="A.onglet(\'verif\')">← Retour à « À vérifier »</button>' : ''}
         ${TAB === 'pret' || TAB === 'verif' ? `<label class="toggle"><input type="checkbox" id="hide" ${HIDE ? 'checked' : ''}> Masquer les lignes pointées</label>` : ''}</div>
         <div id="body" class="tablewrap"></div><div class="pad-bottom"></div>`;
   m.innerHTML = h;
   $('#q').addEventListener('input', (e) => { Q = e.target.value; renderBody(); });
   $('#hide')?.addEventListener('change', (e) => { HIDE = e.target.checked; renderBody(); });
+  ecouterPeriode();
+  renderBody();
+}
+/* ---- période (onglet « À vérifier ») : deux calendriers « du / au » et quelques raccourcis */
+const isoJour = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+function raccourcisPeriode() {
+  const t = new Date(), y = t.getFullYear(), m = t.getMonth();
+  return [
+    ['Ce mois', isoJour(new Date(y, m, 1)), isoJour(new Date(y, m + 1, 0))],
+    ['Mois dernier', isoJour(new Date(y, m - 1, 1)), isoJour(new Date(y, m, 0))],
+    ['30 derniers jours', isoJour(new Date(y, m, t.getDate() - 29)), isoJour(t)],
+    ['Cette année', `${y}-01-01`, `${y}-12-31`],
+  ];
+}
+function periodeHtml() {
+  return `<span class="per-verif" id="per-verif"><span class="sub">Période du</span>
+    <input type="date" class="search date" id="per-du" value="${esc(PER.du)}" title="Date d'opération : à partir du" aria-label="Du">
+    <span class="sub">au</span>
+    <input type="date" class="search date" id="per-au" value="${esc(PER.au)}" title="Date d'opération : jusqu'au" aria-label="Au">
+    ${raccourcisPeriode().map(([n, du, au]) => `<button class="chip ${PER.du === du && PER.au === au ? 'on' : ''}" onclick="A.dates('${du}','${au}')">${n}</button>`).join(' ')}
+    ${PER.du || PER.au ? `<button class="link" onclick="A.dates('','')" title="Retirer le filtre de dates">Effacer</button>` : ''}</span>`;
+}
+function ecouterPeriode() {
+  for (const k of ['du', 'au']) $(`#per-${k}`)?.addEventListener('change', (e) => { PER[k] = e.target.value; majPeriode(); });
+}
+/** Redessine les champs de période (raccourci actif, bouton « Effacer ») et la liste, sans toucher à la recherche. */
+function majPeriode() {
+  const p = $('#per-verif'); if (p) { p.outerHTML = periodeHtml(); ecouterPeriode(); }
   renderBody();
 }
 function tile(k, t, n, a, s) {
@@ -1002,11 +1034,15 @@ async function envoyer(items) {
 
 /* ---- À vérifier */
 function verifView() {
-  let L = inTab('verif').filter(match).filter((l) => !(HIDE && isOk(l)));
+  let L = inTab('verif').filter(match).filter((l) => !(HIDE && isOk(l))).filter((l) => dansPeriode(l.date));
   if (FILT.verif) L = L.filter((l) => l.probleme === FILT.verif);
   const order = Object.keys(PB);
   L.sort((a, b) => order.indexOf(a.probleme) - order.indexOf(b.probleme) || a.date.localeCompare(b.date));
   let h = '';
+  if (PER.du || PER.au) {
+    const O = S.orphelins.filter((o) => !o.vu && dansPeriode(o.date));
+    h += `<div class="ctl">Période ${PER.du ? 'du ' + dfr(PER.du) : 'depuis le début'} ${PER.au ? 'au ' + dfr(PER.au) : "jusqu'à aujourd'hui"} · ${L.length} virement(s) · ${eur(L.reduce((x, l) => x + l.credit, 0))} · ${O.length} paiement(s) Archie sans virement · ${eur(O.reduce((x, o) => x + o.montant, 0))}</div>`;
+  }
   const petitEcart = (l) => {
     if (!(Math.abs(l.ecart || 0) > 0.005 && Math.abs(l.ecart) < SEUIL_ECART)) return '';
     if (l.probleme === 'Montant insuffisant') return ` · écart < ${SEUIL_ECART} € : pas de relance, régularisation comptable`;
@@ -1028,7 +1064,7 @@ function verifView() {
     h += `</tbody></table>`;
   }
   if (!FILT.verif || FILT.verif === 'Saisi dans Archie sans virement') {
-    const O = S.orphelins.filter((o) => !Q || (o.client + ' ' + o.facture + ' ' + o.montant).toLowerCase().includes(Q.toLowerCase()));
+    const O = S.orphelins.filter((o) => dansPeriode(o.date) && (!Q || (o.client + ' ' + o.facture + ' ' + o.montant).toLowerCase().includes(Q.toLowerCase())));
     h += `<div class="section">Saisis dans Archie sans virement<small>paiements présents dans Archie mais absents du relevé — à contrôler</small></div>
       <table><thead><tr><th>Problème</th><th>Date</th><th class="num">Montant</th><th>Facture</th><th>Observation</th><th class="num">Décision</th></tr></thead><tbody>`;
     if (!O.length) h += `<tr><td colspan="6" class="empty">Aucun.</td></tr>`;
@@ -1045,7 +1081,7 @@ function verifView() {
 
 /* ---- Avances clients (trop-perçus) */
 function avancesView() {
-  const AV = (S.avances || []).filter((a) => !Q || (a.client + ' ' + a.factures_soldees + ' ' + a.restant).toLowerCase().includes(Q.toLowerCase()));
+  const AV = (S.avances || []).filter((a) => TAB !== 'verif' || dansPeriode(a.date_virement)).filter((a) => !Q || (a.client + ' ' + a.factures_soldees + ' ' + a.restant).toLowerCase().includes(Q.toLowerCase()));
   let h = `<div class="section">Avances clients à imputer<small>trop-perçus enregistrés, à déduire d'une facture ouverte du même client</small></div>
     <table><thead><tr><th>Client</th><th>Virement</th><th class="num">Avance restante</th><th>Imputer sur</th><th class="num">Décision</th></tr></thead><tbody>`;
   if (!AV.length) h += `<tr><td colspan="5" class="empty">Aucune.</td></tr>`;
@@ -1593,8 +1629,8 @@ function chips() {
   let opts = [], key = null;
   if (TAB === 'verif') {
     key = 'verif';
-    const n = (p) => (p === 'Saisi dans Archie sans virement' ? S.orphelins.filter((o) => !o.vu).length
-      : p === 'Avance à imputer' ? (S.avances || []).length : inTab('verif').filter((l) => l.probleme === p && !isOk(l)).length);
+    const n = (p) => (p === 'Saisi dans Archie sans virement' ? S.orphelins.filter((o) => !o.vu && dansPeriode(o.date)).length
+      : p === 'Avance à imputer' ? (S.avances || []).filter((a) => dansPeriode(a.date_virement)).length : inTab('verif').filter((l) => l.probleme === p && !isOk(l) && dansPeriode(l.date)).length);
     opts = Object.keys(PB).map((p) => [p, n(p)]).filter((x) => x[1] > 0);
   }
   if (TAB === 'cote') { key = 'cote'; const m = {}; inTab('cote').forEach((l) => { const k = l.refuse ? 'Refusé' : l.motif; m[k] = (m[k] || 0) + 1; }); opts = Object.entries(m); }
@@ -1688,6 +1724,7 @@ window.A = {
   tog: (id, on) => { on ? SEL.add(id) : SEL.delete(id); dock(); },
   togAll: (on) => { inTab('pret').filter(match).filter((l) => !isOk(l) && !isBusy(l)).forEach((l) => (on ? SEL.add(l.id) : SEL.delete(l.id))); renderBody(); },
   filtre: (k, v) => { FILT[k] = v; renderBody(); },
+  dates: (du, au) => { PER = { du, au }; majPeriode(); },
   pick: (id, on) => { if (on) PICK.add(id); else { PICK.delete(id); delete OVR[id]; } renderBody(); },
   ...RU.actions, envoiAuto,
   voirPartis: () => { if (S) { S.voirPartis = !S.voirPartis; renderBody(); } },
