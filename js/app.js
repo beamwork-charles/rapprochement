@@ -1059,7 +1059,8 @@ function verifView() {
         <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div><div class="expl">${badgeAppris(l)}${esc(l.detail)}${esc(petitEcart(l))}</div><div class="sub">${esc(l.banque)}</div>${isErr(l) ? `<div class="errmsg">${esc(act(l).message)}</div>` : ''}${isOk(l) && act(l).avance ? `<div class="expl">Avance de ${eur(act(l).avance.montant)} enregistrée${act(l).avertissement ? ' — ' + esc(act(l).avertissement) : ''}</div>` : ''}${etatEmail(l.id)}</td>
         <td class="propcell">${proposition(l)}${noteEcart(l)}</td>
         <td class="num">${isOk(l) ? `<span class="done"><i></i>Pointé</span>` : isBusy(l) ? '<span class="spin"></span>' : `<div class="acts"><button class="btn sm danger" onclick="A.refuserBox(['${l.id}'],'cette ligne')" ${S.sending ? 'disabled' : ''}>Refuser</button><button class="btn sm primary" onclick="A.validerUne('${l.id}')" ${propsFor(l).length && !ecritureImpossible() ? '' : 'disabled'}>Valider</button></div>`}
-          <div class="acts" style="margin-top:6px"><button class="btn sm" onclick="A.emailVirement('${l.id}')">✉ ${aEnvoye(l.id) ? 'Renvoyer un email' : 'Email au client'}</button></div></td></tr>`;
+          <div class="acts" style="margin-top:6px"><button class="btn sm" onclick="A.emailVirement('${l.id}')">✉ ${aEnvoye(l.id) ? 'Renvoyer un email' : 'Email au client'}</button></div>
+          ${isOk(l) || isBusy(l) ? '' : `<div class="acts" style="margin-top:6px"><button class="btn sm" onclick="A.avanceBox('${l.id}')" ${ecritureImpossible() ? 'disabled' : ''} title="Garder ce virement (ou la part en trop) au crédit du client, à imputer sur sa facture suivante">Mettre en avance</button></div>`}</td></tr>`;
     }
     h += `</tbody></table>`;
   }
@@ -1591,17 +1592,19 @@ function noteEcart(l) {
 }
 
 /* ---- Mis de côté */
+/** Ligne mise en avance (« Mettre en avance ») : l'avance existe dans l'outil, la ligne ne se remet pas à traiter. */
+const enAvance = (l) => /^Refusé : Mis en avance : /.test(l.motif || '');
 function coteView() {
   let L = inTab('cote').filter(match);
-  const mot = (l) => (l.refuse ? 'Refusé' : l.motif);
+  const mot = (l) => (enAvance(l) ? 'Mis en avance' : l.refuse ? 'Refusé' : l.motif);
   if (FILT.cote) L = L.filter((l) => mot(l) === FILT.cote);
   L.sort((a, b) => (b.refuse ? 1 : 0) - (a.refuse ? 1 : 0) || a.date.localeCompare(b.date));
   if (!L.length) return `<div class="empty">Aucune ligne.</div>`;
   let h = `<table><thead><tr><th>Motif</th><th>Date</th><th class="num">Montant</th><th>Libellé</th><th>Banque</th><th class="num">Action</th></tr></thead><tbody>`;
   for (const l of L) {
-    h += `<tr><td><span class="badge ${l.refuse ? 'b-refus' : 'b-cote'}">${esc(l.motif)}</span></td><td class="date">${dfr(l.date)}</td><td class="num strong">${eur(l.credit)}</td>
+    h += `<tr><td><span class="badge ${l.refuse ? 'b-refus' : 'b-cote'}">${esc(enAvance(l) ? l.motif.replace(/^Refusé : /, '') : l.motif)}</span></td><td class="date">${dfr(l.date)}</td><td class="num strong">${eur(l.credit)}</td>
      <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div></td><td class="sub">${esc(l.banque)}</td>
-     <td class="num">${l.refuse ? `<button class="btn sm" onclick="A.remettre('${l.id}')">Remettre à traiter</button>` : ''}</td></tr>`;
+     <td class="num">${enAvance(l) ? '<span class="sub">Avance : à imputer dans « À vérifier »</span>' : l.refuse ? `<button class="btn sm" onclick="A.remettre('${l.id}')">Remettre à traiter</button>` : ''}</td></tr>`;
   }
   return h + `</tbody></table>`;
 }
@@ -1633,7 +1636,7 @@ function chips() {
       : p === 'Avance à imputer' ? (S.avances || []).filter((a) => dansPeriode(a.date_virement)).length : inTab('verif').filter((l) => l.probleme === p && !isOk(l) && dansPeriode(l.date)).length);
     opts = Object.keys(PB).map((p) => [p, n(p)]).filter((x) => x[1] > 0);
   }
-  if (TAB === 'cote') { key = 'cote'; const m = {}; inTab('cote').forEach((l) => { const k = l.refuse ? 'Refusé' : l.motif; m[k] = (m[k] || 0) + 1; }); opts = Object.entries(m); }
+  if (TAB === 'cote') { key = 'cote'; const m = {}; inTab('cote').forEach((l) => { const k = enAvance(l) ? 'Mis en avance' : l.refuse ? 'Refusé' : l.motif; m[k] = (m[k] || 0) + 1; }); opts = Object.entries(m); }
   if (!key) { c.innerHTML = ''; return; }
   c.innerHTML = `<button class="chip ${!FILT[key] ? 'on' : ''}" onclick="A.filtre('${key}','')">Tout</button> ` +
     opts.map(([k, n]) => `<button class="chip ${FILT[key] === k ? 'on' : ''}" onclick="A.filtre('${key}',${jsq(k)})">${esc(k)} · ${n}</button>`).join(' ');
@@ -1668,6 +1671,10 @@ async function refuser(ids, motif) {
   return true;
 }
 async function remettre(id) {
+  if (!id.startsWith('A')) { // une avance existe pour ce virement : la remettre à traiter permettrait de le compter deux fois
+    const { data: av } = await sb.from('avances').select('id').eq('op_id', id).neq('statut', 'annulee');
+    if (av?.length) { toast('Ce virement a une avance enregistrée : il ne peut pas être remis à traiter.'); return; }
+  }
   const { error } = await sb.from('decisions').delete().eq('op_id', id);
   if (error) { toast(`Action impossible : ${error.message}`); return; }
   if (id.startsWith('A')) { const o = S.orphelins.find((x) => x.id === id); if (o) o.vu = false; render(); return; }
@@ -1705,6 +1712,62 @@ function annulerBox(id) {
     <div class="row"><button class="btn primary" onclick="A.fermer()">Fermer</button></div>`;
   $('#mbg').classList.add('show');
 }
+/** Clients connus dans Archie (une entrée par client et par société), pour « Mettre en avance ». */
+function clientsAvance() {
+  const m = new Map();
+  for (const f of S.toutesFactures?.values() || []) {
+    if (!f.group_uuid || !f.client) continue;
+    const k = f.group_uuid + '|' + societe(f.space);
+    if (m.has(k)) continue;
+    const label = `${f.client} · ${societe(f.space) === '42' ? '42 Notre-Dame-des-Victoires' : 'The Bureau'}`;
+    m.set(k, { label, uuid: f.uuid, space: f.space, client: f.client });
+  }
+  const L = [...m.values()];
+  for (const c of L) if (L.filter((x) => x.label === c.label).length > 1) c.label += ` · ${c.uuid.slice(0, 4)}`; // homonymes
+  return L.sort((a, b) => a.label.localeCompare(b.label));
+}
+/**
+ * « Mettre en avance » (demande de Charles, 17/12/2026) : un virement payé en double, ou sa seule part en trop, est gardé au
+ * crédit du client dans l'outil, sans aucun paiement dans Archie ; « Imputer » le portera sur sa facture suivante.
+ */
+function avanceBox(id) {
+  if (S.sending || refusLectureSeule()) return;
+  const etat = S, l = S.lines.find((x) => x.id === id); if (!l) return;
+  const C = clientsAvance(), dispo = resteAAffecter(l);
+  const f0 = S.toutesFactures?.get((l.props || [])[0]?.ref);
+  const c0 = f0 && C.find((c) => c.uuid === f0.uuid || (c.client === f0.client && societe(c.space) === societe(f0.space)));
+  $('#modal').innerHTML = `<h3>Mettre ce virement en avance ?</h3>
+    <p>Le montant est gardé au crédit du client dans l'outil : rien n'est payé dans Archie. Il apparaît ensuite dans « Avance à imputer », où « Imputer » le porte sur sa facture suivante. La ligne part dans « Mis de côté ».</p>
+    <div class="kv"><span>Virement</span><b>${eur(l.credit)} du ${dfr(l.date)}</b><span>Libellé</span><b>${esc(l.texte.slice(0, 90))}</b></div>
+    <div style="margin-top:10px"><label class="sub" for="av-cli" style="display:block">Client (tapez une partie du nom)</label><input id="av-cli" class="search" style="width:100%" list="av-clis" value="${esc(c0?.label || '')}" placeholder="Nom du client…"></div>
+    <datalist id="av-clis">${C.map((c) => `<option value="${esc(c.label)}">`).join('')}</datalist>
+    <div style="margin-top:10px"><label class="sub" for="av-m" style="display:block">Montant mis en avance (au plus ${eur(dispo)})</label><input id="av-m" class="search" value="${String(dispo.toFixed(2)).replace('.', ',')}"></div>
+    <div style="margin-top:10px"><label class="sub" for="av-motif" style="display:block">Motif</label><textarea id="av-motif" rows="2" maxlength="300" style="width:100%" placeholder="ex. virement en double, facture déjà réglée le …"></textarea></div>
+    <div class="row"><button class="btn" onclick="A.fermer()">Annuler</button><button class="btn primary" id="mok">Mettre en avance</button></div>`;
+  $('#mok').onclick = async () => {
+    const c = C.find((x) => x.label === $('#av-cli').value.trim());
+    const m = lireMontant($('#av-m').value), motif = $('#av-motif').value.trim();
+    if (!c) { toast('Choisissez le client dans la liste'); return; }
+    if (!(m > 0) || m > dispo + 0.005) { toast(`Montant invalide (au plus ${eur(dispo)}, format 1234,56)`); return; }
+    closeM();
+    if (S !== etat || etat.sending || refusLectureSeule()) return;
+    etat.sending = true; renderBody(); boutons();
+    travail({ titre: 'Avance en cours d\'enregistrement', fait: 0, total: 0, unite: '', debut: Date.now(), parPas: 5 });
+    let res = null, message = null;
+    try {
+      const r = await sb.functions.invoke('pointer', { body: { releve_id: S.releve.id, items: [{ op_id: id, props: [], avance: { facture_uuid: c.uuid, space: c.space, montant: m, motif: motif || null } }] } });
+      if (r.error) message = await erreurFonction(r.error); else res = r.data?.resultats?.[0];
+    } catch (e) { message = e.message; } finally { travail(null); etat.sending = false; }
+    if (res?.resultat === 'ok' && S === etat) {
+      l.tab_origine = l.tab; l.tab = 'cote'; l.refuse = true;
+      l.motif = `Refusé : Mis en avance : ${eur(m)} au crédit de ${c.client}${motif ? ' · ' + motif : ''}`;
+      SEL.delete(l.id);
+    }
+    if (S === etat) { try { await chargerAvances(); } catch (e) { console.warn('Avances non rechargées :', e.message); } render(); remplirFactures(); boutons(); }
+    toast(res?.resultat === 'ok' ? `${eur(m)} mis en avance au crédit de ${c.client}${res.avertissement ? ' — ' + res.avertissement : ''}` : `Avance non enregistrée : ${res?.message || message || 'réponse illisible'}`);
+  };
+  $('#mbg').classList.add('show');
+}
 function closeM() {
   if (EMAIL_EN_COURS) return; // pas de fermeture pendant l'envoi d'un email (le résultat s'affiche dans la fenêtre)
   $('#mbg').classList.remove('show');
@@ -1728,7 +1791,7 @@ window.A = {
   pick: (id, on) => { if (on) PICK.add(id); else { PICK.delete(id); delete OVR[id]; } renderBody(); },
   ...RU.actions, envoiAuto,
   voirPartis: () => { if (S) { S.voirPartis = !S.voirPartis; renderBody(); } },
-  choisir, montant, retirer, validerUne, refuserBox, annulerBox, impMontant, imputerBox, emailAvance, emailVirement,
+  choisir, montant, retirer, validerUne, refuserBox, avanceBox, annulerBox, impMontant, imputerBox, emailAvance, emailVirement,
   emails: () => { TAB = 'emails'; SEL = new Set(); render(); chargerEmails(); },
   periode: (k) => { JE.periode = k; renderBody(); },
   periodeLibre: () => {
