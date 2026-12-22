@@ -248,9 +248,12 @@ function apprendre(historique, byKeyMap) {
 
 // ============================================================================ analyse
 /**
- * Paiements annulés dans Archie (constat du 22/12/2026) : l'API les renvoie encore, toujours « succeeded ». La facture, elle,
- * dit ce qui est vraiment réglé (TTC − reste dû). Si les paiements lus sur une facture dépassent ce montant, les plus récents
- * en trop sont des paiements annulés : on les ignore, et le virement redevient à traiter.
+ * Pointages de l'outil annulés dans Archie (constat du 22/12/2026) : l'API renvoie encore un paiement annulé, toujours
+ * « succeeded ». On ne peut pas dire en général LEQUEL est annulé (Archie garde aussi d'anciens paiements annulés puis ressaisis),
+ * donc on ne conclut que pour un paiement posé par l'outil (repère [RAPPRO:…]) et seulement si c'est sans ambiguïté :
+ *  - la facture affiche encore au moins ce montant à régler (reste dû ≥ paiement),
+ *  - et les autres paiements de la facture couvrent déjà tout ce qui est réglé (TTC − reste dû).
+ * Le virement redevient alors à traiter.
  * @returns Set des uuid de paiements à ignorer
  */
 export function paiementsAnnules(pay, inv) {
@@ -265,13 +268,15 @@ export function paiementsAnnules(pay, inv) {
   for (const [uuid, ps] of parFacture) {
     const i = factures.get(uuid);
     if (!i || i.ttc == null || i.state === 'draft') continue;
-    const regle = r2(Number(i.ttc) - Number(i.reste || 0));
-    let total = r2(ps.reduce((s, p) => s + Number(p.montant || 0), 0));
-    if (total <= regle + 0.01) continue;
-    // les derniers saisis d'abord : c'est l'annulation la plus probable
-    const ordre = [...ps].sort((a, b) => (b.saisi || '').localeCompare(a.saisi || '') || (b.date || '').localeCompare(a.date || ''));
-    for (const p of ordre) {
+    const reste = Number(i.reste || 0), regle = r2(Number(i.ttc) - reste);
+    const outil = ps.filter((p) => /\[RAPPRO:/.test(p.note || ''));
+    if (!outil.length) continue;
+    const autres = r2(ps.filter((p) => !outil.includes(p)).reduce((s, p) => s + Number(p.montant || 0), 0));
+    if (autres > regle + 0.01) continue; // ambigu : un autre paiement en trop pourrait être celui qui est annulé
+    let total = r2(autres + outil.reduce((s, p) => s + Number(p.montant || 0), 0));
+    for (const p of [...outil].sort((a, b) => (b.saisi || '').localeCompare(a.saisi || ''))) {
       if (total <= regle + 0.01) break;
+      if (Number(p.montant || 0) > reste + 0.01) continue; // la facture n'affiche pas ce montant à régler : on ne conclut pas
       annules.add(p.uuid); total = r2(total - Number(p.montant || 0));
     }
   }
