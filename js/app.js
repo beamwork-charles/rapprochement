@@ -913,7 +913,12 @@ function periodeHtml() {
     ${periodeActive() ? `<button class="link" onclick="A.dates('','')" title="Retirer le filtre de dates">Effacer</button>` : ''}</span>`;
 }
 function ecouterPeriode() {
-  for (const k of ['du', 'au']) $(`#per-${k}`)?.addEventListener('change', (e) => { PER[k] = e.target.value; majPeriode(); });
+  for (const k of ['du', 'au']) $(`#per-${k}`)?.addEventListener('change', (e) => {
+    PER[k] = e.target.value;
+    // date saisie au-delà de l'autre borne : l'autre borne la suit (on n'inverse pas, sinon la date suivante tomberait à faux)
+    if (PER.du && PER.au && PER.du > PER.au) { if (k === 'du') PER.au = PER.du; else PER.du = PER.au; }
+    majPeriode();
+  });
   $('#per-type')?.addEventListener('change', (e) => { PER.type = e.target.value; majPeriode(); });
 }
 /**
@@ -921,7 +926,7 @@ function ecouterPeriode() {
  * cochées hors de la nouvelle période sont décochées : on ne valide jamais une ligne qu'on ne voit plus.
  */
 function majPeriode() {
-  if (PER.du && PER.au && PER.du > PER.au) [PER.du, PER.au] = [PER.au, PER.du]; // dates saisies à l'envers
+  if (PER.du && PER.au && PER.du > PER.au) PER.au = PER.du; // garde-fou
   SEL = new Set([...SEL].filter((id) => { const l = S.lines.find((x) => x.id === id); return l && lignePeriode(l); }));
   const p = $('#per-verif'); if (p) { p.outerHTML = periodeHtml(); ecouterPeriode(); }
   renderBody();
