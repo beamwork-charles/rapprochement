@@ -474,11 +474,11 @@ async function chargerReleve(alerte = null) {
       id: o.op_id, banque: o.banque, ligne: o.ligne, date: o.date_valeur, libelle: o.libelle || '', info: o.info || '',
       texte: ((o.libelle || '') + ' ' + (o.info || '')).trim(), credit: Number(o.credit), debit: Number(o.debit),
     }));
-    // Analyse déjà enregistrée : affichage immédiat, puis relecture d'Archie en arrière-plan.
+    // Analyse déjà enregistrée : affichage immédiat, SANS relire Archie (demande de Charles, 22/12/2026 : la relecture ne se
+    // fait plus qu'au clic sur « Actualiser »). L'écran reste en lecture seule tant qu'Archie n'a pas été relu.
     if (S.releve.analyse_le && ops.length && ops.every((o) => o.categorie)) {
       await afficherAnalyseEnregistree(ops);
       chargementEnCours = false;
-      analyser({ arrierePlan: true });
     } else { chargementEnCours = false; await analyser(); }
   } catch (e) {
     if (S === etat) { S.status = 'error'; S.message = e.message; render(); }
@@ -867,7 +867,8 @@ function render() {
   const quand = `${S.analyse_le.toLocaleDateString('fr-FR')} à ${S.analyse_le.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
   const etatArchie = S.archieEnCours
     ? `<span class="maj"><span class="spin"></span> Mise à jour depuis Archie — <span id="etat-archie">${esc(S.progress || '')}</span>${S.enregistree ? ' · validation possible ensuite' : ''}</span>`
-    : S.archieErreur ? `<span class="maj ko">Archie non relu : ${esc(S.archieErreur)} ${S.enregistree ? '· validation suspendue ' : ''}<button class="link" onclick="A.relire()">Réessayer</button></span>` : '';
+    : S.archieErreur ? `<span class="maj ko">Archie non relu : ${esc(S.archieErreur)} ${S.enregistree ? '· validation suspendue ' : ''}<button class="link" onclick="A.relire()">Réessayer</button></span>`
+    : S.enregistree ? `<span class="maj">Archie pas encore relu · pour valider, cliquez sur <button class="link" onclick="A.relire()">Actualiser</button></span>` : '';
   let h = `<div class="file"><b>${esc(S.releve.fichier)}</b><span>déposé le ${dfr(S.releve.depose_le.slice(0, 10))}</span><span>· ${S.enregistree ? 'dernière analyse enregistrée le' : 'analysé le'} ${quand}</span>${etatArchie}</div>`;
   if (S.alerte) h += `<div class="warn">${esc(S.alerte)}</div>`;
   (S.avertissements || []).forEach((w) => (h += `<div class="warn">${esc(w)}</div>`));
@@ -967,7 +968,9 @@ const lectureSeule = () => Boolean(S && (S.enregistree || S.archieEnCours));
 const ecritureImpossible = () => Boolean(!S || S.sending || lectureSeule());
 function refusLectureSeule() {
   if (!lectureSeule()) return false;
-  toast(S.archieErreur ? "Archie n'a pas pu être relu : cliquez sur « Réessayer » avant de valider." : 'Validation possible dès la fin de la mise à jour depuis Archie (quelques secondes).');
+  toast(S.archieErreur ? "Archie n'a pas pu être relu : cliquez sur « Réessayer » avant de valider."
+    : S.archieEnCours ? 'Validation possible dès la fin de la mise à jour depuis Archie.'
+    : "Cliquez d'abord sur « Actualiser » (en haut) : l'outil relit Archie avant toute validation, une facture a pu être réglée entre-temps.");
   return true;
 }
 /** Montant saisi : « 1 234,56 », « 1234.5 » ; tout autre format (« 1.234,56 ») est refusé plutôt que mal lu. */
