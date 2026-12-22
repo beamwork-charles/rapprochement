@@ -666,9 +666,11 @@ async function analyser({ arrierePlan = false } = {}) {
   if (partiels.length) avert.push(`${partiels.length} virement(s) pointé(s) seulement en partie : ${eur(partiels.reduce((s, l) => s + l.partiel, 0))} ne sont affectés à aucune facture. Ils sont en tête de l'onglet « Déjà pointé » ; le complément est à saisir dans Archie.`);
   // Ligne affichée « Pointé » mais que cette lecture d'Archie ne retrouve pas comme pointée : le paiement a été annulé dans Archie
   // (procédure « Annuler ce pointage »). Elle redevient une ligne à traiter. On ne touche pas aux pointages plus récents que la lecture.
+  // Idem si la ligne n'est plus rattachée qu'à un paiement saisi à la main (22/12/2026 : pointage en double annulé, le virement
+  // retrouve le paiement d'origine) : sinon « Pointé sur » afficherait encore la facture du pointage annulé.
   for (const l of R.lines) {
     const a = S.actions[l.id];
-    if (a?.resultat === 'ok' && l.tab !== 'deja' && a.quand && Date.parse(a.quand) < debutLecture - 60000) delete S.actions[l.id];
+    if (a?.resultat === 'ok' && (l.tab !== 'deja' || l.origine !== "Pointé par l'outil") && a.quand && Date.parse(a.quand) < debutLecture - 60000) delete S.actions[l.id];
   }
   S.lines = R.lines; S.orphelins = R.orphelins; S.avertissements = avert;
   S.invoices = R.invoices.filter((i) => i.reste > 0.005 && ['open', 'partially_paid'].includes(i.state))
