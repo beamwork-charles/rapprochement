@@ -1342,10 +1342,10 @@ function modelesEmail(l, b) {
   T.push(reference);
 
   const M = [
-    { id: 'motif', libelle: `Selon le motif (${l.probleme})`, objet: b.objet, texte: b.texte, motif: l.probleme, factures: b.refs },
+    { id: 'motif', libelle: `Selon le motif (${l.probleme})`, objet: b.objet, texte: b.texte, motif: l.probleme, factures: b.refs, pdf: /insuffisant/i.test(l.probleme || '') },
     { id: 'confirmation', libelle: 'Virement non identifié : demander le libellé et une capture', motif: 'Demande d’identification du virement', factures: fx.map((x) => x.ref),
       objet: fx.length === 1 ? `Votre règlement de la facture ${fx[0].ref} : merci de nous aider à l'identifier` : `Votre virement de ${eur(l.credit)} : merci de nous aider à l'identifier`, texte: texte(C) },
-    { id: 'complement', libelle: 'Complément de virement requis', motif: 'Complément de virement demandé', factures: fx.map((x) => x.ref), rib: true,
+    { id: 'complement', libelle: 'Complément de virement requis', motif: 'Complément de virement demandé', factures: fx.map((x) => x.ref), rib: true, pdf: true,
       objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} : complément${reste > 0 ? ` de ${eur(reste)}` : ''} à régler`, texte: texte(K) },
     { id: 'trop', libelle: 'Trop-perçu', motif: 'Trop-perçu signalé', factures: fx.map((x) => x.ref),
       objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} : trop-perçu${surplus > 0 ? ` de ${eur(surplus)}` : ''}`, texte: texte(T) },
@@ -1404,6 +1404,26 @@ function resteAReclamer(l) {
   const r = r2(aff.reduce((s, x) => s + (x.du != null ? Math.max(0, x.du - x.montant) : 0), 0));
   return r >= SEUIL_ECART ? r : 0;
 }
+/**
+ * Factures encore dues à joindre en PDF à l'email de complément (demande de Charles, 22/12/2026). Virement pointé dans cette
+ * session : on connaît le reste dû d'avant, d'où le reste attendu après le pointage, que la fonction attend de voir dans Archie
+ * (facture « partiellement soldée ») avant d'imprimer le PDF. Sinon (pointé avant, ou proposé) : PDF tel qu'Archie le donne.
+ */
+function facturesAJoindre(l) {
+  const parRef = S.toutesFactures || new Map((S.invoices || []).map((i) => [i.ref, i]));
+  const ou = (ref, uuid, space) => { const i = parRef.get(ref); return { uuid: uuid || i?.uuid, space: space || i?.space || (l.props || []).find((p) => p.ref === ref)?.space }; };
+  let L;
+  if (isOk(l)) {
+    L = (act(l).paiements || []).map((p) => {
+      const attendu = p.reste_avant != null ? r2(Math.max(0, p.reste_avant - Number(p.montant || 0))) : null;
+      return { ...ou(p.ref, p.uuid, p.space), ref: p.ref, reste_attendu: attendu, solde: attendu === 0 || (attendu == null && (parRef.get(p.ref)?.reste ?? 1) < 0.01) };
+    }).filter((x) => !x.solde);
+  } else {
+    const { aff, citees } = facturesDeLigne(l);
+    L = (aff.length ? aff.filter((x) => x.du == null || r2(x.du - x.montant) >= 0.01) : citees).map((x) => ({ ...ou(x.ref, x.uuid, x.space), ref: x.ref, reste_attendu: null }));
+  }
+  return L.filter((x) => x.uuid && x.space && x.ref).map(({ solde, ...x }) => x);
+}
 function emailVirement(id, avec = []) {
   const l = S.lines.find((x) => x.id === id); if (!l) return;
   const autres = (avec || []).map((k) => S.lines.find((x) => x.id === k)).filter((x) => x && x !== l);
@@ -1418,17 +1438,17 @@ function emailVirement(id, avec = []) {
     cle: l.id, type: 'virement', op_id: l.id, motif: l.probleme || 'Virement sur un ancien compte', client, group_uuid: invs[0]?.group_uuid || null,
     factures: b.refs, montant: l.credit, date_virement: l.date, destinataires: [...new Set(invs.flatMap((i) => i.contacts || []))], aChercher,
     objet: modeles[0].objet, texte: modeles[0].texte,
-    modeles, modeleDefaut: defaut,
+    modeles, modeleDefaut: defaut, ligne: l.id, pdfs: () => facturesAJoindre(S.lines.find((x) => x.id === id) || l),
     resume: `<span>Virement</span><b>${eur(l.credit)} du ${dfr(l.date)}</b><span>Compte</span><b>${esc(l.banque || '')}${surAncienCompte(l) ? ' (ancien compte)' : ''}</b><span>Motif</span><b>${esc(l.probleme || 'Déjà pointé')}${isOk(l) ? ' · pointé' : ''}</b>${client ? `<span>Client</span><b>${esc(client)}</b>` : ''}`,
   });
 }
 
 /** Fenêtre d'email : destinataires, objet et texte modifiables, puis « Envoyer ». */
 function emailBox(ctx) {
-  const d = BROUILLONS[ctx.cle] || (BROUILLONS[ctx.cle] = { a: ctx.destinataires.join(', '), objet: ctx.objet, texte: ctx.texte, copie: true, service: ctx.service || RL.SERVICE_DEFAUT, modifieA: false, nouveau: true, modele: ctx.modeles?.[0]?.id || null, parModele: {} });
+  const d = BROUILLONS[ctx.cle] || (BROUILLONS[ctx.cle] = { a: ctx.destinataires.join(', '), objet: ctx.objet, texte: ctx.texte, copie: true, service: ctx.service || RL.SERVICE_DEFAUT, modifieA: false, nouveau: true, modele: ctx.modeles?.[0]?.id || null, parModele: {}, pdf: !!ctx.modeles?.[0]?.pdf });
   if (d.nouveau && ctx.modeleDefaut) { // ouvert directement sur le modèle demandé (complément de virement : RIB joint)
     const mo = (ctx.modeles || []).find((x) => x.id === ctx.modeleDefaut);
-    if (mo) { d.modele = mo.id; d.objet = mo.objet; d.texte = mo.texte; d.rib = !!mo.rib; }
+    if (mo) { d.modele = mo.id; d.objet = mo.objet; d.texte = mo.texte; d.rib = !!mo.rib; d.pdf = !!mo.pdf; }
   }
   const modeles = ctx.modeles || [];
   const repris = !d.nouveau; d.nouveau = false;
@@ -1450,6 +1470,7 @@ function emailBox(ctx) {
         <div class="sig"><b id="em-sig">${esc(d.service || RL.SERVICE_DEFAUT)}</b><img src="img/the-bureau.png" width="160" height="37" alt="The Bureau"></div>
         <div class="sub">Ajoutée sous « Bien cordialement, » à l'envoi.</div></div>
       <label class="check"><input type="checkbox" id="em-rib" ${d.rib ? 'checked' : ''}> Joindre le nouveau RIB (Themis Banque, PDF)</label>
+      ${ctx.pdfs ? `<label class="check"><input type="checkbox" id="em-fac" ${d.pdf ? 'checked' : ''}> Joindre les factures restant à régler (PDF Archie)<span class="sub" id="em-fac-info"></span></label>` : ''}
       <label class="check"><input type="checkbox" id="em-copie" ${d.copie ? 'checked' : ''}> M'envoyer une copie (${esc(USER.email)})</label>
       <p class="sub">Expéditeur : The Bureau &lt;comptabilite@notifications.thebureau.paris&gt; · les réponses arrivent à patrick.bellaiche@thebureau.paris</p>
       <div class="errmsg" id="em-err"></div>
@@ -1463,6 +1484,9 @@ function emailBox(ctx) {
   for (const s of ['#em-a', '#em-objet', '#em-texte']) $(s).addEventListener('input', sauver);
   $('#em-copie').addEventListener('change', sauver);
   $('#em-rib').addEventListener('change', () => { d.rib = $('#em-rib').checked; });
+  $('#em-fac')?.addEventListener('change', () => { d.pdf = $('#em-fac').checked; });
+  const facInfo = () => { const L = ctx.pdfs?.() || []; if ($('#em-fac-info')) $('#em-fac-info').textContent = L.length ? ` : ${L.map((x) => x.ref).join(', ')}` : ' : aucune facture identifiée'; };
+  facInfo();
   $('#em-a').addEventListener('input', () => { d.modifieA = true; });
   $('#em-reset')?.addEventListener('click', () => { delete BROUILLONS[ctx.cle]; emailBox(ctx); });
   // changer de modèle : le texte en cours est gardé pour ce modèle, l'autre reprend là où on l'avait laissé (ou le texte proposé)
@@ -1473,6 +1497,7 @@ function emailBox(ctx) {
     d.objet = deja?.objet ?? mo.objet; d.texte = deja?.texte ?? mo.texte;
     $('#em-objet').value = d.objet; $('#em-texte').value = d.texte;
     if (mo.rib) { d.rib = true; $('#em-rib').checked = true; }
+    d.pdf = !!mo.pdf; if ($('#em-fac')) $('#em-fac').checked = d.pdf;
   });
   $('#em-ok').onclick = () => envoyerEmail(ctx, d);
   // email déjà envoyé pour cette ligne : « Envoyer » reste grisé tant que « Envoyer quand même » n'est pas coché
@@ -1522,12 +1547,21 @@ async function envoyerEmail(ctx, d) {
   EMAIL_EN_COURS = true; b.disabled = true; b.textContent = 'Envoi…'; err('');
   let data = null, msg = null;
   try {
+    // « Envoyer » cliqué juste après « Valider » : on attend que le pointage de la ligne soit terminé (demande de Charles, 22/12/2026)
+    let pdfs = [];
+    if (d.pdf && ctx.pdfs) {
+      const enCours = () => { const l = S?.lines.find((x) => x.id === ctx.ligne); return !!l && isBusy(l); };
+      for (let k = 0; k < 120 && enCours(); k++) { b.textContent = 'Pointage en cours…'; await new Promise((z) => setTimeout(z, 500)); }
+      if (enCours()) throw new Error("Le pointage de ce virement n'est pas terminé : l'email n'est pas parti, réessayez dans un instant.");
+      pdfs = ctx.pdfs();
+      if (pdfs.some((x) => x.reste_attendu != null)) b.textContent = 'Attente d\'Archie…';
+    }
     const r = await sb.functions.invoke('email-client', { body: {
       quoi: 'envoyer', type: ctx.type, op_id: ctx.op_id, avance_id: ctx.avance_id, releve_id: S?.releve?.id,
       motif: (ctx.modeles || []).find((x) => x.id === d.modele)?.motif ?? ctx.motif,
       client: ctx.client, group_uuid: ctx.group_uuid, factures: (ctx.modeles || []).find((x) => x.id === d.modele)?.factures ?? ctx.factures, montant: ctx.montant, date_virement: ctx.date_virement,
       destinataires: dest, copie_moi: d.copie, objet: d.objet.trim(), texte: d.texte, service: (d.service || '').trim() || RL.SERVICE_DEFAUT,
-      joindre_rib: !!d.rib, confirme_renvoi: !!d.renvoi,
+      joindre_rib: !!d.rib, confirme_renvoi: !!d.renvoi, ...(pdfs.length ? { factures_pdf: pdfs } : {}),
     } });
     if (r.error) {
       const j = await r.error.context?.json?.().catch(() => null);
