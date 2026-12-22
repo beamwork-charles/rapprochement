@@ -909,7 +909,9 @@ function periodeHtml() {
     <input type="date" class="search date" id="per-du" value="${esc(PER.du)}" title="${quoi} : à partir du" aria-label="Entre le">
     <span class="sub">et le</span>
     <input type="date" class="search date" id="per-au" value="${esc(PER.au)}" title="${quoi} : jusqu'au" aria-label="Et le">
-    ${raccourcisPeriode().map(([n, du, au]) => `<button class="chip ${PER.du === du && PER.au === au ? 'on' : ''}" onclick="A.dates('${du}','${au}')">${n}</button>`).join(' ')}
+    <select class="search per-type" id="per-raccourci" aria-label="Période rapide" title="Période rapide" onchange="if (this.value) A.dates(...this.value.split('|'))">
+      <option value="">Période rapide…</option>
+      ${raccourcisPeriode().map(([n, du, au]) => `<option value="${du}|${au}" ${PER.du === du && PER.au === au ? 'selected' : ''}>${n}</option>`).join('')}</select>
     ${periodeActive() ? `<button class="link" onclick="A.dates('','')" title="Retirer le filtre de dates">Effacer</button>` : ''}</span>`;
 }
 function ecouterPeriode() {
@@ -1616,7 +1618,7 @@ function emailsView() {
   const P = [['jour', "Aujourd'hui"], ['7j', '7 derniers jours'], ['30j', '30 derniers jours'], ['mois', 'Ce mois-ci'], ['moisprec', 'Mois précédent'], ['tout', 'Tout']];
   const nOk = L.filter((e) => e.statut === 'ok').length;
   let h = `<div class="section">Emails envoyés<small>${nOk} email(s) envoyé(s)${L.length > nOk ? ` · ${L.length - nOk} non envoyé(s)` : ''} sur la période</small></div>
-    <div class="periode">${P.map(([k, t]) => `<button class="chip ${JE.periode === k ? 'on' : ''}" onclick="A.periode('${k}')">${t}</button>`).join(' ')}
+    <div class="periode"><select class="search per-type" id="je-periode" aria-label="Période" onchange="A.periode(this.value)">${P.map(([k, t]) => `<option value="${k}" ${JE.periode === k ? 'selected' : ''}>${t}</option>`).join('')}${JE.periode === 'libre' ? '<option value="libre" selected>Dates choisies</option>' : ''}</select>
       <span class="sub">ou du</span><input type="date" id="je-du" value="${esc(du)}" onchange="A.periodeLibre()"><span class="sub">au</span><input type="date" id="je-au" value="${esc(au)}" onchange="A.periodeLibre()"></div>
     <table><thead><tr><th style="width:150px"><button class="link tri" onclick="A.triEmails()">Date ${JE.tri === 'asc' ? '▲' : '▼'}</button></th><th>Client</th><th>Destinataires</th><th>Objet</th><th>Motif</th><th>Envoyé par</th><th class="num">Statut</th></tr></thead><tbody>`;
   if (!L.length) h += `<tr><td colspan="7" class="empty">${S.emails ? 'Aucun email sur cette période.' : 'Chargement…'}</td></tr>`;
@@ -1802,8 +1804,13 @@ function chips() {
     opts = [[FILT_ANCIEN, T.length], [FILT_ANCIEN_SANS, T.filter((l) => !prevenuAncien(l)).length]];
   }
   if (!key) { c.innerHTML = ''; return; }
-  c.innerHTML = `<button class="chip ${!FILT[key] ? 'on' : ''}" onclick="A.filtre('${key}','')">Tout</button> ` +
-    opts.map(([k, n]) => `<button class="chip ${FILT[key] === k ? 'on' : ''}" onclick="A.filtre('${key}',${jsq(k)})">${esc(k)} · ${n}</button>`).join(' ');
+  // menu déroulant (demande de Charles, 22/12/2026 : la rangée de boutons était illisible) ; un filtre choisi qui n'a plus de
+  // ligne reste dans le menu (· 0), pour qu'on voie pourquoi la liste est vide
+  if (FILT[key] && !opts.some(([k]) => k === FILT[key])) opts.push([FILT[key], 0]);
+  const total = opts.reduce((s, [, n]) => s + n, 0);
+  c.innerHTML = `<select class="search filt ${FILT[key] ? 'on' : ''}" id="filt" aria-label="Filtrer par type" title="Filtrer par type" onchange="A.filtre('${key}', this.value)">
+    <option value="">Tous les types${key === 'deja' ? '' : ` · ${total}`}</option>
+    ${opts.map(([k, n]) => `<option value="${esc(k)}" ${FILT[key] === k ? 'selected' : ''}>${esc(k)} · ${n}</option>`).join('')}</select>`;
 }
 
 // ============================================================================ décisions (refus, vu, remise à traiter, annulation)
