@@ -1,6 +1,6 @@
 // Écran « Pointage » : connexion, dépôt du relevé, analyse (moteur dans le navigateur), validation vers Archie.
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
-import { lireReleve } from './releve.js?v=20261210-1';
+import { lireReleve, fusionnerComptes } from './releve.js?v=20261222-2';
 import * as E from './engine.js?v=20261212-2';
 import * as RL from './relances.js?v=20261207-1';
 import * as D from './relances-donnees.js?v=20261215-1';
@@ -729,7 +729,7 @@ async function relevePrecedent() {
   const { data: rel, error } = await sb.from('releves').select('id,fichier,statut,nb_encaissements').neq('statut', 'erreur').order('depose_le', { ascending: false }).limit(1);
   if (error) throw new Error(error.message);
   if (!rel.length || rel[0].statut === 'clos') return { releve: null, ops: [] };
-  const ops = await toutLire(() => sb.from('operations').select('op_id,banque,ligne,date_valeur,libelle,info,credit,debit').eq('releve_id', rel[0].id).order('ordre'));
+  const ops = await toutLire(() => sb.from('operations').select('op_id,banque,ligne,date_valeur,libelle,info,credit,debit,categorie,origine').eq('releve_id', rel[0].id).order('ordre'));
   if (rel[0].nb_encaissements != null && ops.length !== rel[0].nb_encaissements) {
     throw new Error(`le relevé en cours « ${rel[0].fichier} » est incomplet (${ops.length} lignes sur ${rel[0].nb_encaissements}) : rechargez la page avant de déposer`);
   }
@@ -749,25 +749,33 @@ async function deposer(fichier) {
     const precedent = await relevePrecedent();
     const nouveauxIds = new Set(credits.map((l) => l.id));
     const repris = precedent.ops.filter((o) => !nouveauxIds.has(o.op_id));
-    const connus = new Set(precedent.ops.map((o) => o.op_id));
-    const dejaConnues = credits.filter((l) => connus.has(l.id)).length, nouvelles = credits.length - dejaConnues;
+    const connus = new Map(precedent.ops.map((o) => [o.op_id, o]));
     const datesFichier = credits.map((l) => l.date).sort();
     const total = credits.reduce((a, l) => a + l.credit, 0);
     const comptes = [...new Set(credits.map((l) => l.banque))];
     // relevé cumulé : opérations reprises + celles du fichier, dans l'ordre des dates
-    const tous = [
-      ...repris.map((o) => ({ id: o.op_id, banque: o.banque, ligne: o.ligne, date: o.date_valeur, libelle: o.libelle || '', info: o.info || '', credit: Number(o.credit), debit: Number(o.debit) })),
+    const cumul = [
+      ...repris.map((o) => ({ id: o.op_id, banque: o.banque, ligne: o.ligne, date: o.date_valeur, libelle: o.libelle || '', info: o.info || '', texte: ((o.libelle || '') + ' ' + (o.info || '')).trim(), credit: Number(o.credit), debit: Number(o.debit) })),
       ...credits,
-    ].sort((a, b) => a.date.localeCompare(b.date) || a.banque.localeCompare(b.banque) || (a.ligne || 0) - (b.ligne || 0));
+    ];
+    // même virement sous deux noms d'onglet du même compte (« BPRI » / « Banque Populaire », « BANQUE POSTALE » / « Feuil2 ») :
+    // on garde la ligne qui a déjà un historique (connue, pointée, pointée par l'outil), sinon celle de l'ancien nom
+    const rang = (l) => { const o = connus.get(l.id); return (o ? 0 : 8) + (o?.categorie === 'deja' ? 0 : 4) + (o?.origine === "Pointé par l'outil" ? 0 : 2) + (/^(Banque Populaire|Feuil2)$/.test(l.banque) ? 0 : 1); };
+    const { garder, ecartes } = fusionnerComptes(cumul, rang);
+    const tous = garder.sort((a, b) => a.date.localeCompare(b.date) || a.banque.localeCompare(b.banque) || (a.ligne || 0) - (b.ligne || 0));
+    const gardes = new Set(tous.map((l) => l.id));
+    const dejaConnues = credits.filter((l) => connus.has(l.id) || !gardes.has(l.id)).length, nouvelles = credits.length - dejaConnues;
+    const doublonsComptes = ecartes.length
+      ? `<div class="warn">${ecartes.length} encaissement(s) écarté(s) : le même virement figure déjà sous un autre nom d'onglet du même compte (${esc([...new Set(ecartes.map((e) => `${e.op.banque} = ${e.gardee.banque}`))].join(', '))}).</div>` : '';
     const datesTous = tous.map((l) => l.date).sort();
     const totalTous = tous.reduce((a, l) => a + l.credit, 0);
-    const alerte = precedent.releve && !nouvelles
+    const alerte = precedent.releve && !nouvelles && !ecartes.length
       ? `<div class="warn">Tous les encaissements de ce fichier sont déjà dans le relevé en cours : le déposer ne change rien. Pour relire Archie, utilisez plutôt « Actualiser ».</div>` : '';
     confirmBox('Ajouter ce relevé ?',
       `<div class="kv"><span>Fichier</span><b>${esc(fichier.name)}</b><span>Comptes</span><b>${esc(comptes.join(', '))}</b><span>Encaissements du fichier</span><b>${credits.length} · ${eur(total)}</b><span>Période du fichier</span><b>du ${dfr(datesFichier[0])} au ${dfr(datesFichier.at(-1))}</b>
        ${precedent.releve ? `<span>Déjà connus</span><b>${dejaConnues} (non dupliqués : refus, « vu » et pointages conservés)</b><span>Nouveaux</span><b>${nouvelles}</b>
        <span>Relevé à traiter après l'ajout</span><b>${tous.length} encaissements · ${eur(totalTous)} · du ${dfr(datesTous[0])} au ${dfr(datesTous.at(-1))}</b>` : ''}</div>
-       ${alerte}
+       ${alerte}${doublonsComptes}
        ${avertissements.map((w) => `<div class="warn">${esc(w)}</div>`).join('')}
        <p class="sub">${precedent.releve ? 'Les encaissements déjà déposés restent à l\'écran ; ce fichier ajoute seulement ceux qui manquaient.' : 'Ce relevé devient le relevé à traiter.'} Rien n'est envoyé à Archie à cette étape.</p>`,
       'Ajouter', async () => {
@@ -793,7 +801,7 @@ async function deposer(fichier) {
             const r = await sb.from('operations').insert(rows.slice(k, k + 500));
             if (r.error) throw new Error(r.error.message);
           }
-          await sb.from('journal').insert({ action: 'dépôt', releve_id: rel.id, resultat: `${fichier.name} · ${credits.length} encaissements · ${eur(total)} · ${nouvelles} nouveaux · relevé cumulé : ${tous.length} encaissements${precedent.releve ? ` (repris de « ${precedent.releve.fichier} »)` : ''}` });
+          await sb.from('journal').insert({ action: 'dépôt', releve_id: rel.id, resultat: `${fichier.name} · ${credits.length} encaissements · ${eur(total)} · ${nouvelles} nouveaux${ecartes.length ? ` · ${ecartes.length} doublons d'onglet écartés` : ''} · relevé cumulé : ${tous.length} encaissements${precedent.releve ? ` (repris de « ${precedent.releve.fichier} »)` : ''}` });
           await chargerReleve();
         } catch (e) {
           // dépôt interrompu : le relevé incomplet est écarté, on revient au précédent avec un message clair
@@ -1310,19 +1318,42 @@ function modelesEmail(l, b) {
  * Virement reçu sur un ancien compte (demande de Charles, 22/12/2026) : confirmer qu'il est pris en compte (seulement s'il est
  * pointé) et demander d'utiliser le nouveau RIB Themis, joint, pour les prochains virements.
  */
-function modeleAncienCompte(l) {
+/** Références des factures d'un virement (pointées, sinon citées). */
+function refsLigne(l) {
   const { aff, citees } = facturesDeLigne(l);
-  const refs = [...new Set((aff.length ? aff : citees).map((x) => x.ref).filter(Boolean))];
-  const pointe = l.tab === 'deja' || isOk(l);
-  let recu = `Nous avons bien reçu votre virement du ${dfr(l.date)} d'un montant de ${eur(l.credit)} et nous vous en remercions.`;
-  if (pointe) recu += refs.length === 1 ? ` Il a bien été pris en compte et affecté à la facture ${refs[0]}.`
-    : refs.length > 1 ? ` Il a bien été pris en compte et affecté aux factures ${refs.join(', ')}.` : ' Il a bien été pris en compte.';
-  const P = [recu,
-    "Ce virement a cependant été effectué sur notre ancien compte bancaire. Nos coordonnées bancaires ont changé : vous trouverez en pièce jointe notre nouveau RIB (Themis Banque).",
-    `Merci de l'utiliser pour tous vos prochains virements, en indiquant le numéro de facture en référence${refs[0] ? ` (par exemple : ${refs[0]})` : ''}.`];
+  return [...new Set((aff.length ? aff : citees).map((x) => x.ref).filter(Boolean))];
+}
+/** Client déjà prévenu de ses virements sur l'ancien compte : email envoyé pour la ligne, ou email « ancien compte »
+ *  groupé (plusieurs virements du même client) qui cite une de ses factures. */
+function prevenuAncien(l) {
+  if (aEnvoye(l.id)) return true;
+  const refs = refsLigne(l); if (!refs.length) return false;
+  return (S.emails || []).some((e) => e.statut === 'ok' && e.motif === 'Virement sur un ancien compte' && (e.factures || []).some((f) => refs.includes(f)));
+}
+/** Virement reçu sur un ancien compte : confirmation + nouveau RIB. autres = autres virements du même client, réunis dans le même email. */
+function modeleAncienCompte(l, autres = []) {
+  const V = [l, ...autres].sort((a, b) => a.date.localeCompare(b.date) || a.credit - b.credit);
+  const refsDe = (x) => refsLigne(x);
+  const refs = [...new Set(V.flatMap(refsDe))];
+  const pointe = (x) => x.tab === 'deja' || isOk(x);
+  const affecte = (x) => { const r = refsDe(x); return !pointe(x) || !r.length ? '' : r.length === 1 ? `, affecté à la facture ${r[0]}` : `, affecté aux factures ${r.join(', ')}`; };
+  let P;
+  if (V.length === 1) {
+    let recu = `Nous avons bien reçu votre virement du ${dfr(l.date)} d'un montant de ${eur(l.credit)} et nous vous en remercions.`;
+    if (pointe(l)) recu += refs.length === 1 ? ` Il a bien été pris en compte et affecté à la facture ${refs[0]}.`
+      : refs.length > 1 ? ` Il a bien été pris en compte et affecté aux factures ${refs.join(', ')}.` : ' Il a bien été pris en compte.';
+    P = [recu, "Ce virement a été effectué sur notre ancien compte bancaire. Nos coordonnées bancaires ont changé : vous trouverez en pièce jointe notre nouveau RIB (Themis Banque)."];
+  } else {
+    P = ['Nous avons bien reçu vos virements et nous vous en remercions. Ils ont bien été pris en compte :\n' + V.map((x, k) => `- virement du ${dfr(x.date)} de ${eur(x.credit)}${affecte(x)}${k === V.length - 1 ? '.' : ' ;'}`).join('\n'),
+      "Ces virements ont été effectués sur notre ancien compte bancaire. Nos coordonnées bancaires ont changé : vous trouverez en pièce jointe notre nouveau RIB (Themis Banque)."];
+  }
+  P.push(`À partir de maintenant, merci d'utiliser ce RIB pour tous vos virements, en précisant toujours dans le motif du virement le numéro de la facture réglée${refs[0] ? ` (par exemple : ${refs[0]})` : ''}, afin de faciliter leur traitement.`);
+  const dates = [...new Set(V.map((x) => dfr(x.date)))];
+  const objet = V.length === 1 ? `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} // nos nouvelles coordonnées bancaires`
+    : `Vos virements ${dates.length === 1 ? `du ${dates[0]}` : `des ${dates.slice(0, -1).join(', ')} et ${dates.at(-1)}`} // nos nouvelles coordonnées bancaires`;
   return {
-    id: 'ancien', libelle: 'Reçu sur un ancien compte : nouveau RIB pour les prochains virements', motif: 'Virement sur un ancien compte', factures: refs, rib: true,
-    objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} // nos nouvelles coordonnées bancaires`,
+    id: 'ancien', libelle: V.length > 1 ? `Reçus sur un ancien compte (${V.length} virements) : nouveau RIB` : 'Reçu sur un ancien compte : nouveau RIB pour les prochains virements',
+    motif: 'Virement sur un ancien compte', factures: refs, rib: true, objet,
     texte: ['Bonjour,', ...P, 'Je reste bien entendu à votre écoute pour toute question.', 'Bien cordialement,'].join('\n\n'),
   };
 }
@@ -1333,15 +1364,16 @@ function resteAReclamer(l) {
   const r = r2(aff.reduce((s, x) => s + (x.du != null ? Math.max(0, x.du - x.montant) : 0), 0));
   return r >= SEUIL_ECART ? r : 0;
 }
-function emailVirement(id) {
+function emailVirement(id, avec = []) {
   const l = S.lines.find((x) => x.id === id); if (!l) return;
+  const autres = (avec || []).map((k) => S.lines.find((x) => x.id === k)).filter((x) => x && x !== l);
   const b = brouillonEmail(l);
   const invs = [...b.aff, ...b.citees].map((x) => x.inv).filter(Boolean);
   const aChercher = [...b.aff, ...b.citees].map((x) => (x.uuid && x.space ? { uuid: x.uuid, space: x.space } : x.inv ? { uuid: x.inv.uuid, space: x.inv.space } : null)).filter(Boolean);
   const client = b.aff[0]?.client || invs[0]?.client || (l.props || [])[0]?.client || '';
   // ligne déjà pointée avant cette passe : seul le message « ancien compte » a un sens (pas de motif « À vérifier »)
-  const modeles = l.tab === 'deja' ? [modeleAncienCompte(l)] : modelesEmail(l, b);
-  const defaut = resteAReclamer(l) ? 'complement' : l.tab === 'deja' || aPrevenir(l) ? 'ancien' : null;
+  const modeles = autres.length ? [modeleAncienCompte(l, autres)] : l.tab === 'deja' ? [modeleAncienCompte(l)] : modelesEmail(l, b);
+  const defaut = autres.length ? 'ancien' : resteAReclamer(l) ? 'complement' : l.tab === 'deja' || aPrevenir(l) ? 'ancien' : null;
   emailBox({
     cle: l.id, type: 'virement', op_id: l.id, motif: l.probleme || 'Virement sur un ancien compte', client, group_uuid: invs[0]?.group_uuid || null,
     factures: b.refs, montant: l.credit, date_virement: l.date, destinataires: [...new Set(invs.flatMap((i) => i.contacts || []))], aChercher,
@@ -1652,14 +1684,14 @@ const lignesAncienCompte = () => S.lines.filter(aPrevenir);
 function dejaView() {
   let L;
   if (FILT.deja === FILT_ANCIEN || FILT.deja === FILT_ANCIEN_SANS) {
-    L = lignesAncienCompte().filter(match).filter((l) => FILT.deja === FILT_ANCIEN || !aEnvoye(l.id));
+    L = lignesAncienCompte().filter(match).filter((l) => FILT.deja === FILT_ANCIEN || !prevenuAncien(l));
   } else L = inTab('deja').filter(match);
   // les virements pointés seulement en partie d'abord (repérés aussi après réouverture, grâce au texte enregistré)
   const partiel = (l) => (l.partiel || (l.detail || '').includes('ATTENTION :') ? 1 : 0);
   L.sort((a, b) => partiel(b) - partiel(a) || a.date.localeCompare(b.date));
   let h = '';
   if (FILT.deja) {
-    const T = lignesAncienCompte(), sans = T.filter((l) => !aEnvoye(l.id)).length;
+    const T = lignesAncienCompte(), sans = T.filter((l) => !prevenuAncien(l)).length;
     h += `<div class="ctl">Virements pointés reçus depuis le ${dfr(DEBUT_NOUVEAU_RIB)} sur un ancien compte (Banque Populaire, Banque Postale, HSBC) : ${T.length} · ${eur(T.reduce((x, l) => x + l.credit, 0))} · ${sans} client(s) pas encore prévenu(s). « Email au client » confirme le virement et joint le nouveau RIB Themis pour les prochains.</div>`;
   }
   if (!L.length) return h + `<div class="empty">Aucune ligne.</div>`;
@@ -1668,7 +1700,7 @@ function dejaView() {
     const outil = l.origine === "Pointé par l'outil" || isOk(l);
     const sur = isOk(l) ? (act(l).paiements || []).map((p) => `${p.ref} · ${eur(Number(p.montant))}`).join(' ; ') : l.detail;
     h += `<tr><td><span class="badge ${outil ? 'b-outil' : 'b-archiem'}">${esc(l.origine || "Pointé par l'outil")}</span>${partiel(l) ? '<div style="margin-top:4px"><span class="badge b-refus">Partiel</span></div>' : ''}</td><td class="date">${dfr(l.date)}</td><td class="num strong">${eur(l.credit)}</td>
-      <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div><div class="sub">${esc(l.banque)}${surAncienCompte(l) ? ' · ancien compte' : ''}</div>${etatEmail(l.id)}</td><td class="prop">${esc(sur)}</td>
+      <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div><div class="sub">${esc(l.banque)}${surAncienCompte(l) ? ' · ancien compte' : ''}</div>${etatEmail(l.id) || (surAncienCompte(l) && prevenuAncien(l) ? '<div class="mail ok">✉ Client prévenu par un email regroupant plusieurs virements</div>' : '')}</td><td class="prop">${esc(sur)}</td>
       <td class="num">${aPrevenir(l) ? `<div class="acts" style="margin-bottom:6px"><button class="btn sm" onclick="A.emailVirement('${l.id}')" title="Confirmer le virement au client et lui envoyer le nouveau RIB Themis">✉ ${aEnvoye(l.id) ? 'Renvoyer un email' : 'Email au client'}</button></div>` : ''}${l.tab === 'deja' ? `<button class="link" onclick="A.annulerBox('${l.id}')" title="L'annulation d'un paiement se fait uniquement dans Archie">Comment annuler dans Archie ?</button>` : ''}</td></tr>`;
   }
   return h + `</tbody></table>`;
@@ -1688,7 +1720,7 @@ function chips() {
   if (TAB === 'deja') {
     key = 'deja';
     const T = lignesAncienCompte();
-    opts = [[FILT_ANCIEN, T.length], [FILT_ANCIEN_SANS, T.filter((l) => !aEnvoye(l.id)).length]];
+    opts = [[FILT_ANCIEN, T.length], [FILT_ANCIEN_SANS, T.filter((l) => !prevenuAncien(l)).length]];
   }
   if (!key) { c.innerHTML = ''; return; }
   c.innerHTML = `<button class="chip ${!FILT[key] ? 'on' : ''}" onclick="A.filtre('${key}','')">Tout</button> ` +

@@ -48,6 +48,63 @@ function sansEnTeteThemis(XLSX, rows) {
   return iban.slice(4, 9) === '11449' ? 'THEMIS' : `Compte ${iban.slice(0, 4)}…${iban.slice(-4)}`;
 }
 
+/**
+ * Un même compte exporté sous deux noms d'onglet (constaté le 22/12/2026 : Patrick a déposé « BPRI » et « BANQUE POSTALE »
+ * alors que les dépôts précédents s'appelaient « Banque Populaire » et « Feuil2 »). L'identifiant d'une opération contient
+ * le nom de l'onglet : sans cette équivalence, les virements déjà traités revenaient comme nouveaux (« Doublon possible »).
+ */
+const FAMILLES = [
+  { famille: 'Banque Populaire', noms: /^(banque populaire|bpri|bred banque populaire)$/i },
+  { famille: 'Banque Postale', noms: /^(banque postale|la banque postale|lbp|feuil2)$/i },
+];
+export const familleCompte = (nom) => (FAMILLES.find((f) => f.noms.test(String(nom || '').trim())) || {}).famille || String(nom || '').trim();
+const compact = (t) => unidecode(String(t || '')).toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+/**
+ * Écarte les doublons « même virement sous un autre nom d'onglet du même compte ». Il faut toujours même famille de compte,
+ * même date et mêmes montants, puis, du plus sûr au moins sûr :
+ *   1. libellé identique (aux espaces et à la ponctuation près) ;
+ *   2. même début de libellé (24 caractères utiles) : les exports tronquent différemment les noms et les références
+ *      (« X INTERNET UNLIMITED MPANY » / « … COMPANY », « FA03-2026-00086 » / « FA03-2026-000860 ») ;
+ *   3. il ne reste qu'une ligne de chaque côté pour ce jour et ce montant, et leurs libellés finissent pareil (5 caractères
+ *      utiles : « 4 46327 » / « MONSIEUR MARC ANTOINE MA 46327 »).
+ * Deux lignes du MÊME onglet ne sont jamais fusionnées (deux virements identiques le même jour restent deux virements) et
+ * chaque ligne n'en absorbe qu'une. On garde la ligne de rang le plus faible (rang(op) fourni : déjà connue, déjà pointée…).
+ * @param ops  [{ id, banque, date, credit, debit, texte }]
+ * @returns { garder: ops, ecartes: [{ op, gardee }] }
+ */
+export function fusionnerComptes(ops, rang = () => 0) {
+  const cle = (o) => `${familleCompte(o.banque)}|${o.date}|${Number(o.credit).toFixed(2)}|${Number(o.debit || 0).toFixed(2)}`;
+  const groupes = new Map();
+  for (const o of ops) { const k = cle(o); if (!groupes.has(k)) groupes.set(k, []); groupes.get(k).push(o); }
+  const ecartes = [];
+  for (const g of groupes.values()) {
+    if (new Set(g.map((o) => o.banque)).size < 2) continue;
+    const tri = [...g].sort((a, b) => rang(a) - rang(b));
+    const pris = new Set();
+    const regles = [
+      (ta, tb) => ta === tb,
+      (ta, tb) => ta.length >= 24 && ta.slice(0, 24) === tb.slice(0, 24),
+      (ta, tb, a, b) => {
+        const libres = tri.filter((o) => !pris.has(o));
+        return libres.length === 2 && libres.includes(a) && libres.includes(b) && ta.length >= 5 && ta.slice(-5) === tb.slice(-5);
+      },
+    ];
+    for (const regle of regles) {
+      for (const a of tri) {
+        if (pris.has(a)) continue;
+        for (const b of tri) {
+          if (b === a || pris.has(b) || b.banque === a.banque || rang(b) < rang(a)) continue;
+          if (!regle(compact(a.texte), compact(b.texte), a, b)) continue;
+          pris.add(a); pris.add(b); ecartes.push({ op: b, gardee: a }); break;
+        }
+      }
+    }
+  }
+  const out = new Set(ecartes.map((e) => e.op));
+  return { garder: ops.filter((o) => !out.has(o)), ecartes };
+}
+
 async function sha1(texte) {
   const buf = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(texte));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
