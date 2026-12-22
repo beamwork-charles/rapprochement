@@ -986,7 +986,7 @@ function pretView() {
     ? ` · <button class="link" onclick="A.togAll(true)">Cocher les ${sel.length} ligne(s) de la période</button>` : '';
   let h = resumePeriode(L, cocher);
   if (!L.length) return h + `<div class="empty">Aucune ligne${periodeActive() ? ' sur cette période' : ''}.</div>`;
-  h += `<table><thead><tr><th>Date</th><th>Client</th><th>Facture</th><th class="num">Montant</th><th>Virement</th>
+  h += `<table><thead><tr><th title="Date d'opération du virement sur le relevé bancaire">Date du virement</th><th>Client</th><th>Facture</th><th class="num">Montant</th><th>Virement</th>
     <th class="ck"><label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">Tout <input type="checkbox" class="cb" ${all ? 'checked' : ''} onchange="A.togAll(this.checked)" ${ecritureImpossible() ? 'disabled' : ''}></label></th></tr></thead><tbody>`;
   for (const l of L) {
     const cli = [...new Set((l.props || []).map((p) => p.client))].join(', ');
@@ -1110,7 +1110,7 @@ function verifView() {
     return '';
   };
   if (!SECTIONS.includes(FILT.verif)) {
-    h += `<table><thead><tr><th>Problème</th><th>Date</th><th class="num">Reçu</th><th>Virement et explication</th><th>Proposition</th><th class="num" style="width:180px">Décision</th></tr></thead><tbody>`;
+    h += `<table><thead><tr><th>Problème</th><th title="Date d'opération du virement sur le relevé bancaire">Date du virement</th><th class="num">Reçu</th><th>Virement et explication</th><th>Proposition</th><th class="num" style="width:180px">Décision</th></tr></thead><tbody>`;
     if (!L.length) h += `<tr><td colspan="6" class="empty">Aucune ligne.</td></tr>`;
     for (const l of L) {
       const k = PB[l.probleme] || 'inconnu';
@@ -1127,7 +1127,7 @@ function verifView() {
   if (!FILT.verif || FILT.verif === 'Saisi dans Archie sans virement') {
     const O = S.orphelins.filter((o) => orphelinPeriode(o) && (!Q || (o.client + ' ' + o.facture + ' ' + o.montant).toLowerCase().includes(Q.toLowerCase())));
     h += `<div class="section">Saisis dans Archie sans virement<small>paiements présents dans Archie mais absents du relevé — à contrôler</small></div>
-      <table><thead><tr><th>Problème</th><th>Date</th><th class="num">Montant</th><th>Facture</th><th>Observation</th><th class="num">Décision</th></tr></thead><tbody>`;
+      <table><thead><tr><th>Problème</th><th title="Date du paiement saisi dans Archie">Date du paiement Archie</th><th class="num">Montant</th><th>Facture</th><th>Observation</th><th class="num">Décision</th></tr></thead><tbody>`;
     if (!O.length) h += `<tr><td colspan="6" class="empty">Aucun.</td></tr>`;
     for (const o of O) {
       h += `<tr><td><span class="badge b-archie">Archie sans virement</span></td><td class="date">${dfr(o.date)}</td><td class="num strong">${eur(o.montant)}</td>
@@ -1620,7 +1620,7 @@ function emailsView() {
   let h = `<div class="section">Emails envoyés<small>${nOk} email(s) envoyé(s)${L.length > nOk ? ` · ${L.length - nOk} non envoyé(s)` : ''} sur la période</small></div>
     <div class="periode"><select class="search per-type" id="je-periode" aria-label="Période" onchange="A.periode(this.value)">${P.map(([k, t]) => `<option value="${k}" ${JE.periode === k ? 'selected' : ''}>${t}</option>`).join('')}${JE.periode === 'libre' ? '<option value="libre" selected>Dates choisies</option>' : ''}</select>
       <span class="sub">ou du</span><input type="date" id="je-du" value="${esc(du)}" onchange="A.periodeLibre()"><span class="sub">au</span><input type="date" id="je-au" value="${esc(au)}" onchange="A.periodeLibre()"></div>
-    <table><thead><tr><th style="width:150px"><button class="link tri" onclick="A.triEmails()">Date ${JE.tri === 'asc' ? '▲' : '▼'}</button></th><th>Client</th><th>Destinataires</th><th>Objet</th><th>Motif</th><th>Envoyé par</th><th class="num">Statut</th></tr></thead><tbody>`;
+    <table><thead><tr><th style="width:150px"><button class="link tri" onclick="A.triEmails()" title="Date et heure d'envoi de l'email">Date d'envoi ${JE.tri === 'asc' ? '▲' : '▼'}</button></th><th>Client</th><th>Destinataires</th><th>Objet</th><th>Motif</th><th>Envoyé par</th><th class="num">Statut</th></tr></thead><tbody>`;
   if (!L.length) h += `<tr><td colspan="7" class="empty">${S.emails ? 'Aucun email sur cette période.' : 'Chargement…'}</td></tr>`;
   for (const e of L) {
     h += `<tr class="clic" onclick="A.voirEmail(${e.id})"><td class="date">${quandFr(e.envoye_le || e.cree_le)}</td>
@@ -1745,7 +1745,7 @@ function coteView() {
   L.sort((a, b) => (b.refuse ? 1 : 0) - (a.refuse ? 1 : 0) || a.date.localeCompare(b.date));
   let h = resumePeriode(L);
   if (!L.length) return h + `<div class="empty">Aucune ligne${periodeActive() ? ' sur cette période' : ''}.</div>`;
-  h += `<table><thead><tr><th>Motif</th><th>Date</th><th class="num">Montant</th><th>Libellé</th><th>Banque</th><th class="num">Action</th></tr></thead><tbody>`;
+  h += `<table><thead><tr><th>Motif</th><th title="Date d'opération sur le relevé bancaire">Date de l'opération</th><th class="num">Montant</th><th>Libellé</th><th>Banque</th><th class="num">Action</th></tr></thead><tbody>`;
   for (const l of L) {
     // le badge garde un mot court ; la raison complète d'un refus (souvent très longue) passe dessous, sur plusieurs lignes
     const raison = l.refuse ? String(l.motif || '').replace(/^Refusé\s*:\s*(Mis en avance\s*:\s*)?/, '') : '';
@@ -1776,7 +1776,7 @@ function dejaView() {
   }
   h += resumePeriode(L);
   if (!L.length) return h + `<div class="empty">Aucune ligne${periodeActive() ? ' sur cette période' : ''}.</div>`;
-  h += `<table><thead><tr><th>Origine</th><th>Date</th><th class="num">Montant</th><th>Virement</th><th>Pointé sur</th><th class="num"></th></tr></thead><tbody>`;
+  h += `<table><thead><tr><th>Origine</th><th title="Date d'opération du virement sur le relevé bancaire">Date du virement</th><th class="num">Montant</th><th>Virement</th><th>Pointé sur</th><th class="num"></th></tr></thead><tbody>`;
   for (const l of L) {
     const outil = l.origine === "Pointé par l'outil" || isOk(l);
     const sur = isOk(l) ? (act(l).paiements || []).map((p) => `${p.ref} · ${eur(Number(p.montant))}`).join(' ; ') : l.detail;
