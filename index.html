@@ -75,6 +75,7 @@ code.url{display:block;word-break:break-all;background:var(--soft);border:1px so
 .chip.on{background:var(--ink);border-color:var(--ink);color:#fff}
 .per-verif{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .search.date{width:auto;padding:5px 8px;font:inherit;font-size:13px}
+.search.per-type{width:auto;padding:5px 8px;font:inherit;font-size:13px;background:#fff;font-weight:600;color:var(--ink2)}
 .inter{position:relative;display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--ink2);cursor:pointer;margin:8px 0 0}
 .inter input{position:absolute;opacity:0;width:0;height:0}
 .inter span{position:relative;width:34px;height:20px;border-radius:999px;background:#D1D5DB;transition:background .15s;flex:none}
@@ -90,7 +91,7 @@ td{padding:10px 10px;border-bottom:1px solid var(--line);vertical-align:top}
 tr:hover td{background:#FCFCFD}
 td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 td.date{white-space:nowrap;color:var(--ink2)}
-.lib{color:var(--mute);font-size:12.5px;max-width:460px;white-space:normal;overflow-wrap:anywhere}
+.lib{color:var(--mute);font-size:12.5px;min-width:200px;max-width:460px;white-space:normal;overflow-wrap:anywhere}
 .strong{font-weight:600}
 .ref{font-family:Consolas,"SF Mono",monospace;font-size:12.5px}
 .sub{font-size:12px;color:var(--mute)}
@@ -125,6 +126,8 @@ td.propcell{max-width:360px;min-width:260px}
 .link{background:none;border:none;color:var(--blue);padding:0;font-size:12.5px}
 .acts{display:flex;gap:6px;justify-content:flex-end}
 .expl{font-size:12.5px;color:var(--ink2);margin-top:3px;max-width:520px}
+td.derniere{min-width:170px}
+.expl.raison{min-width:240px;max-width:420px;overflow-wrap:anywhere}
 .dock{position:fixed;left:0;right:0;bottom:0;background:#fff;border-top:1px solid var(--line);box-shadow:0 -6px 24px rgba(17,24,39,.08);transform:translateY(110%);transition:transform .2s;z-index:30}
 .dock.show{transform:none}
 .dock .in{display:flex;align-items:center;gap:14px;min-height:68px;flex-wrap:wrap}
@@ -220,6 +223,6 @@ pre.mailtexte{white-space:pre-wrap;font:13.5px/1.5 "Segoe UI",system-ui,Arial,sa
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" integrity="sha384-vtjasyidUo0kW94K5MXDXntzOJpQgBKXmE7e2Ga4LG0skTTLeBi97eFAXsqewJjw" crossorigin="anonymous"></script>
-<script type="module" src="js/app.js?v=20261222-3"></script>
+<script type="module" src="js/app.js?v=20261222-4"></script>
 </body>
 </html>

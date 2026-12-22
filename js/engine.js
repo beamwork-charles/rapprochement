@@ -248,6 +248,37 @@ function apprendre(historique, byKeyMap) {
 
 // ============================================================================ analyse
 /**
+ * Paiements annulés dans Archie (constat du 22/12/2026) : l'API les renvoie encore, toujours « succeeded ». La facture, elle,
+ * dit ce qui est vraiment réglé (TTC − reste dû). Si les paiements lus sur une facture dépassent ce montant, les plus récents
+ * en trop sont des paiements annulés : on les ignore, et le virement redevient à traiter.
+ * @returns Set des uuid de paiements à ignorer
+ */
+export function paiementsAnnules(pay, inv) {
+  const factures = new Map(inv.map((i) => [i.uuid, i]));
+  const parFacture = new Map();
+  for (const p of pay) {
+    if (p.status !== 'succeeded' || !p.facture_uuid) continue;
+    if (!parFacture.has(p.facture_uuid)) parFacture.set(p.facture_uuid, []);
+    parFacture.get(p.facture_uuid).push(p);
+  }
+  const annules = new Set();
+  for (const [uuid, ps] of parFacture) {
+    const i = factures.get(uuid);
+    if (!i || i.ttc == null || i.state === 'draft') continue;
+    const regle = r2(Number(i.ttc) - Number(i.reste || 0));
+    let total = r2(ps.reduce((s, p) => s + Number(p.montant || 0), 0));
+    if (total <= regle + 0.01) continue;
+    // les derniers saisis d'abord : c'est l'annulation la plus probable
+    const ordre = [...ps].sort((a, b) => (b.saisi || '').localeCompare(a.saisi || '') || (b.date || '').localeCompare(a.date || ''));
+    for (const p of ordre) {
+      if (total <= regle + 0.01) break;
+      annules.add(p.uuid); total = r2(total - Number(p.montant || 0));
+    }
+  }
+  return annules;
+}
+
+/**
  * @param bank       lignes du relevé (lireReleve)
  * @param inv        factures Archie (fonction archie-donnees)
  * @param pay        paiements Archie
@@ -278,7 +309,8 @@ export function run(bank, inv, pay, decisions, historique = []) {
 
   // ---- paiements Archie utilisables
   // (ajout étape 4 : les imputations d'avance [AVANCE:…] ne correspondent à aucun virement du relevé)
-  const ex = pay.filter((p) => p.status === 'succeeded' && !['credit-note', 'invoice'].includes(p.compte) && !(p.note || '').includes('[AVANCE:'));
+  const annules = paiementsAnnules(pay, inv);
+  const ex = pay.filter((p) => p.status === 'succeeded' && !annules.has(p.uuid) && !['credit-note', 'invoice'].includes(p.compte) && !(p.note || '').includes('[AVANCE:'));
   for (const p of ex) { p.used = false; p.d = parisDate(p.date); const m = TAG_RE.exec(p.note || ''); p.tag = m ? m[1] : null; }
 
   // ---- 0. lignes déjà pointées par l'outil (repère dans la note du paiement)

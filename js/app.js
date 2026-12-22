@@ -1,7 +1,7 @@
 // Écran « Pointage » : connexion, dépôt du relevé, analyse (moteur dans le navigateur), validation vers Archie.
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
 import { lireReleve, fusionnerComptes } from './releve.js?v=20261222-2';
-import * as E from './engine.js?v=20261212-2';
+import * as E from './engine.js?v=20261222-1';
 import * as RL from './relances.js?v=20261207-1';
 import * as D from './relances-donnees.js?v=20261215-1';
 import { installerRelances } from './relance-ui.js?v=20261207-1';
@@ -32,9 +32,28 @@ const DEBUT_NOUVEAU_RIB = '2026-12-01';
 const surAncienCompte = (l) => ANCIEN_COMPTE.test(l.banque || '');
 /** Virement pointé (avant cette passe ou pendant) reçu sur un ancien compte depuis le nouveau RIB : client à prévenir. */
 const aPrevenir = (l) => surAncienCompte(l) && (l.date || '') >= DEBUT_NOUVEAU_RIB && (l.tab === 'deja' || isOk(l));
-/** Période choisie dans « À vérifier » (dates AAAA-MM-JJ, vides = sans limite) : filtre les lignes par date d'opération. */
-let PER = { du: '', au: '' };
+/**
+ * Période choisie au-dessus des listes (dates AAAA-MM-JJ, vides = sans limite). Depuis le 22/12/2026 (demande de Charles), un menu
+ * dit sur quelle date elle porte : le virement reçu (date d'opération), la facture émise (date de facture Archie) ou la facture
+ * échue (date d'échéance). Avec « Tout » dans « Prêt à pointer », on coche en un clic toutes les lignes de la période.
+ */
+let PER = { type: 'virement', du: '', au: '' };
+const PER_TYPES = { virement: 'Virement reçu', emise: 'Facture émise', echue: 'Facture échue' };
+const periodeActive = () => Boolean(PER.du || PER.au);
 const dansPeriode = (d) => (!PER.du || (d || '') >= PER.du) && (!PER.au || (d || '') <= PER.au);
+/** Date d'émission ou d'échéance d'une facture (selon le type de période), lue dans Archie ; null si inconnue. */
+const dateFacture = (ref) => { const i = ref && S?.toutesFactures?.get(ref); return (i && (PER.type === 'emise' ? i.date : i.echeance)) || null; };
+const factureDansPeriode = (ref) => { const d = dateFacture(ref); return Boolean(d) && dansPeriode(d); };
+/** Factures d'une ligne du relevé : pointées, choisies, proposées, sinon citées dans l'explication. */
+function refsPeriode(l) {
+  const r = new Set();
+  for (const p of [...((act(l) || {}).paiements || []), ...(OVR[l.id] || []), ...(l.props || [])]) if (p.ref) r.add(p.ref);
+  if (!r.size) for (const x of (l.detail || '').match(REF_RE) || []) r.add(x);
+  return r;
+}
+const lignePeriode = (l) => !periodeActive() || (PER.type === 'virement' ? dansPeriode(l.date) : [...refsPeriode(l)].some(factureDansPeriode));
+const orphelinPeriode = (o) => !periodeActive() || (PER.type === 'virement' ? dansPeriode(o.date) : factureDansPeriode(o.facture));
+const avancePeriode = (a) => !periodeActive() || (PER.type === 'virement' ? dansPeriode(a.date_virement) : (String(a.factures_soldees || '').match(REF_RE) || []).some(factureDansPeriode));
 const TABS = { pret: 'Prêt à pointer', verif: 'À vérifier', cote: 'Mis de côté', deja: 'Déjà pointé' };
 const PB = { 'Facture à confirmer': 'confirmer', 'Montant insuffisant': 'partiel', 'Trop payé': 'trop', 'Doublon possible': 'doublon', 'Montant différent': 'different', 'Payeur inconnu': 'inconnu', 'Saisi dans Archie sans virement': 'archie', 'Avance à imputer': 'trop' };
 const SECTIONS = ['Saisi dans Archie sans virement', 'Avance à imputer']; // filtres qui ne concernent pas les lignes du relevé
@@ -319,7 +338,7 @@ function relancesView() {
     h += `<tr class="${c.exclu || c.parti ? 'err' : ''}"><td>${caseRel(c)}</td><td><div class="strong">${esc(c.client)}</div>${c.particulier ? '<span class="badge b-part">Particulier : pas de frais de 40 €</span> ' : ''}${c.parti ? `<span class="badge b-refus">${esc(RL.MOTIF_PARTI)} : non relancé</span> ` : ''}${c.exclu ? `<span class="badge b-refus">Exclu${c.exclu.motif ? ' : ' + esc(c.exclu.motif) : ''}</span>` : ''}${avoirClient(c)}
         ${c.contacts?.length ? `<div class="sub" title="Contacts de facturation Archie : seuls destinataires des relances">✉ ${esc(c.contacts.join(', '))}</div>` : '<div class="sub">aucun contact de facturation dans Archie</div>'}</td>
       <td class="facs">${facs}</td><td class="num strong">${eur(c.total)}</td><td class="num">${c.retard_max} j</td>
-      <td>${derniereRelance(c)}</td>
+      <td class="derniere">${derniereRelance(c)}</td>
       <td>${c.parti ? '<span class="sub">aucune (plus d\'abonnement)</span>' : c.exclu ? '<span class="sub">aucune (exclu)</span>' : (() => { const p = relanceProposee(c, R.aujourdhui); return `<span class="badge b-niv">${esc(libModele(p.code))}</span><div class="sub">${p.aRelancer ? 'à relancer' : `pas avant le ${dfr(p.des)}`}</div>`; })()}</td>
       <td class="num" style="white-space:nowrap">${!c.group_uuid ? '' : `${!c.exclu && !c.parti ? `<button class="btn sm primary" onclick="A.relanceBox('${c.group_uuid}')">Relancer</button> ` : ''}<button class="btn sm" onclick="A.historiqueBox('${c.group_uuid}')">Historique</button> ${c.exclu ? `<button class="btn sm" onclick="A.reintegrer('${c.group_uuid}')">Réintégrer</button>` : `<button class="btn sm danger" onclick="A.exclureBox('${c.group_uuid}')">Exclure</button>`}`}</td></tr>`;
   }
@@ -656,7 +675,7 @@ async function analyser({ arrierePlan = false } = {}) {
     .map((i) => ({ uuid: i.uuid, space: i.space, ref: i.ref, client: i.client, site: i.site, reste: i.reste, date: i.date, group_uuid: i.group_uuid }))
     .sort((a, b) => (a.ref || '').localeCompare(b.ref || ''));
   // toutes les factures lues (y compris réglées), avec leurs adresses de facturation : pour préparer les emails aux clients
-  S.toutesFactures = new Map(R.invoices.filter((i) => i.ref).map((i) => [i.ref, { uuid: i.uuid, space: i.space, ref: i.ref, client: i.client, group_uuid: i.group_uuid, reste: i.reste, contacts: i.contacts || [] }]));
+  S.toutesFactures = new Map(R.invoices.filter((i) => i.ref).map((i) => [i.ref, { uuid: i.uuid, space: i.space, ref: i.ref, client: i.client, group_uuid: i.group_uuid, reste: i.reste, contacts: i.contacts || [], date: i.date || null, echeance: i.echeance || null }]));
   if (arrierePlan) {
     // les pointages faits pendant la relecture restent affichés ; la sélection ne garde que les lignes encore à pointer
     const pret = new Set(inTab('pret').filter((l) => !isOk(l)).map((l) => l.id));
@@ -860,7 +879,7 @@ function render() {
   <div class="ctl ${okCtl ? 'ok' : 'ko'}">Contrôle : ${S.lines.length} encaissements · ${eur(tot)} · <b>${okCtl ? 'tous répartis dans les 4 onglets ✓' : 'écart ' + eur(tot - totTabs)}</b></div>`;
   h += `<div class="tools"><input class="search" id="q" placeholder="Rechercher un client, une facture, un montant…" value="${esc(Q)}">
         <span id="chips"></span>
-        ${TAB === 'verif' ? periodeHtml() : ''}
+        ${TABS[TAB] ? periodeHtml() : ''}
         ${TAB === 'emails' ? '<button class="link" onclick="A.onglet(\'verif\')">← Retour à « À vérifier »</button>' : ''}
         ${TAB === 'pret' || TAB === 'verif' ? `<label class="toggle"><input type="checkbox" id="hide" ${HIDE ? 'checked' : ''}> Masquer les lignes pointées</label>` : ''}</div>
         <div id="body" class="tablewrap"></div><div class="pad-bottom"></div>`;
@@ -870,7 +889,7 @@ function render() {
   ecouterPeriode();
   renderBody();
 }
-/* ---- période (onglet « À vérifier ») : deux calendriers « du / au » et quelques raccourcis */
+/* ---- période (les 4 onglets du relevé) : type de date, deux calendriers « entre le / et le » et quelques raccourcis */
 const isoJour = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 function raccourcisPeriode() {
   const t = new Date(), y = t.getFullYear(), m = t.getMonth();
@@ -882,20 +901,34 @@ function raccourcisPeriode() {
   ];
 }
 function periodeHtml() {
-  return `<span class="per-verif" id="per-verif"><span class="sub">Période du</span>
-    <input type="date" class="search date" id="per-du" value="${esc(PER.du)}" title="Date d'opération : à partir du" aria-label="Du">
-    <span class="sub">au</span>
-    <input type="date" class="search date" id="per-au" value="${esc(PER.au)}" title="Date d'opération : jusqu'au" aria-label="Au">
+  const quoi = PER.type === 'virement' ? "Date d'opération du virement" : PER.type === 'emise' ? 'Date de la facture dans Archie' : "Date d'échéance de la facture dans Archie";
+  return `<span class="per-verif" id="per-verif">
+    <select class="search per-type" id="per-type" aria-label="Date sur laquelle porte la période" title="Date sur laquelle porte la période">${Object.entries(PER_TYPES).map(([k, t]) => `<option value="${k}" ${PER.type === k ? 'selected' : ''}>${t} entre le</option>`).join('')}</select>
+    <input type="date" class="search date" id="per-du" value="${esc(PER.du)}" title="${quoi} : à partir du" aria-label="Entre le">
+    <span class="sub">et le</span>
+    <input type="date" class="search date" id="per-au" value="${esc(PER.au)}" title="${quoi} : jusqu'au" aria-label="Et le">
     ${raccourcisPeriode().map(([n, du, au]) => `<button class="chip ${PER.du === du && PER.au === au ? 'on' : ''}" onclick="A.dates('${du}','${au}')">${n}</button>`).join(' ')}
-    ${PER.du || PER.au ? `<button class="link" onclick="A.dates('','')" title="Retirer le filtre de dates">Effacer</button>` : ''}</span>`;
+    ${periodeActive() ? `<button class="link" onclick="A.dates('','')" title="Retirer le filtre de dates">Effacer</button>` : ''}</span>`;
 }
 function ecouterPeriode() {
   for (const k of ['du', 'au']) $(`#per-${k}`)?.addEventListener('change', (e) => { PER[k] = e.target.value; majPeriode(); });
+  $('#per-type')?.addEventListener('change', (e) => { PER.type = e.target.value; majPeriode(); });
 }
-/** Redessine les champs de période (raccourci actif, bouton « Effacer ») et la liste, sans toucher à la recherche. */
+/**
+ * Redessine les champs de période (raccourci actif, bouton « Effacer ») et la liste, sans toucher à la recherche. Les lignes
+ * cochées hors de la nouvelle période sont décochées : on ne valide jamais une ligne qu'on ne voit plus.
+ */
 function majPeriode() {
+  if (PER.du && PER.au && PER.du > PER.au) [PER.du, PER.au] = [PER.au, PER.du]; // dates saisies à l'envers
+  SEL = new Set([...SEL].filter((id) => { const l = S.lines.find((x) => x.id === id); return l && lignePeriode(l); }));
   const p = $('#per-verif'); if (p) { p.outerHTML = periodeHtml(); ecouterPeriode(); }
   renderBody();
+}
+/** Bandeau au-dessus de la liste quand une période est choisie : ce qu'elle retient, et pourquoi une ligne peut manquer. */
+function resumePeriode(L, extra = '') {
+  if (!periodeActive()) return '';
+  const sansDate = PER.type !== 'virement' && !S.toutesFactures ? " · dates des factures disponibles à la fin de la lecture d'Archie" : '';
+  return `<div class="ctl">${PER_TYPES[PER.type]} ${PER.du ? 'entre le ' + dfr(PER.du) : 'depuis le début'} ${PER.au ? 'et le ' + dfr(PER.au) : "jusqu'à aujourd'hui"} · ${L.length} virement(s) · ${eur(L.reduce((x, l) => x + l.credit, 0))}${extra}${sansDate}</div>`;
 }
 function tile(k, t, n, a, s) {
   return `<button class="tile ${k} ${TAB === k ? 'on' : ''}" onclick="A.onglet('${k}')"><div class="t">${t}</div><div class="n">${n}</div><div class="a">${eur0(a)}</div><div class="s">${s}</div><div class="bar"></div></button>`;
@@ -936,12 +969,15 @@ function lireMontant(texte) {
 
 /* ---- Prêt à pointer */
 function pretView() {
-  const L = inTab('pret').filter(match).filter((l) => !(HIDE && isOk(l)));
+  const L = inTab('pret').filter(match).filter((l) => !(HIDE && isOk(l))).filter(lignePeriode);
   L.sort((a, b) => a.date.localeCompare(b.date) || a.banque.localeCompare(b.banque));
-  if (!L.length) return `<div class="empty">Aucune ligne.</div>`;
   const sel = L.filter((l) => !isOk(l) && !isBusy(l));
   const all = sel.length && sel.every((l) => SEL.has(l.id));
-  let h = `<table><thead><tr><th>Date</th><th>Client</th><th>Facture</th><th class="num">Montant</th><th>Virement</th>
+  const cocher = periodeActive() && sel.length && !all && !ecritureImpossible()
+    ? ` · <button class="link" onclick="A.togAll(true)">Cocher les ${sel.length} ligne(s) de la période</button>` : '';
+  let h = resumePeriode(L, cocher);
+  if (!L.length) return h + `<div class="empty">Aucune ligne${periodeActive() ? ' sur cette période' : ''}.</div>`;
+  h += `<table><thead><tr><th>Date</th><th>Client</th><th>Facture</th><th class="num">Montant</th><th>Virement</th>
     <th class="ck"><label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">Tout <input type="checkbox" class="cb" ${all ? 'checked' : ''} onchange="A.togAll(this.checked)" ${ecritureImpossible() ? 'disabled' : ''}></label></th></tr></thead><tbody>`;
   for (const l of L) {
     const cli = [...new Set((l.props || []).map((p) => p.client))].join(', ');
@@ -1052,15 +1088,12 @@ async function envoyer(items) {
 
 /* ---- À vérifier */
 function verifView() {
-  let L = inTab('verif').filter(match).filter((l) => !(HIDE && isOk(l))).filter((l) => dansPeriode(l.date));
+  let L = inTab('verif').filter(match).filter((l) => !(HIDE && isOk(l))).filter(lignePeriode);
   if (FILT.verif) L = L.filter((l) => l.probleme === FILT.verif);
   const order = Object.keys(PB);
   L.sort((a, b) => order.indexOf(a.probleme) - order.indexOf(b.probleme) || a.date.localeCompare(b.date));
-  let h = '';
-  if (PER.du || PER.au) {
-    const O = S.orphelins.filter((o) => !o.vu && dansPeriode(o.date));
-    h += `<div class="ctl">Période ${PER.du ? 'du ' + dfr(PER.du) : 'depuis le début'} ${PER.au ? 'au ' + dfr(PER.au) : "jusqu'à aujourd'hui"} · ${L.length} virement(s) · ${eur(L.reduce((x, l) => x + l.credit, 0))} · ${O.length} paiement(s) Archie sans virement · ${eur(O.reduce((x, o) => x + o.montant, 0))}</div>`;
-  }
+  const O = periodeActive() ? S.orphelins.filter((o) => !o.vu && orphelinPeriode(o)) : [];
+  let h = resumePeriode(L, ` · ${O.length} paiement(s) Archie sans virement · ${eur(O.reduce((x, o) => x + o.montant, 0))}`);
   const petitEcart = (l) => {
     if (!(Math.abs(l.ecart || 0) > 0.005 && Math.abs(l.ecart) < SEUIL_ECART)) return '';
     if (l.probleme === 'Montant insuffisant') return ` · écart < ${SEUIL_ECART} € : pas de relance, régularisation comptable`;
@@ -1083,7 +1116,7 @@ function verifView() {
     h += `</tbody></table>`;
   }
   if (!FILT.verif || FILT.verif === 'Saisi dans Archie sans virement') {
-    const O = S.orphelins.filter((o) => dansPeriode(o.date) && (!Q || (o.client + ' ' + o.facture + ' ' + o.montant).toLowerCase().includes(Q.toLowerCase())));
+    const O = S.orphelins.filter((o) => orphelinPeriode(o) && (!Q || (o.client + ' ' + o.facture + ' ' + o.montant).toLowerCase().includes(Q.toLowerCase())));
     h += `<div class="section">Saisis dans Archie sans virement<small>paiements présents dans Archie mais absents du relevé — à contrôler</small></div>
       <table><thead><tr><th>Problème</th><th>Date</th><th class="num">Montant</th><th>Facture</th><th>Observation</th><th class="num">Décision</th></tr></thead><tbody>`;
     if (!O.length) h += `<tr><td colspan="6" class="empty">Aucun.</td></tr>`;
@@ -1100,7 +1133,7 @@ function verifView() {
 
 /* ---- Avances clients (trop-perçus) */
 function avancesView() {
-  const AV = (S.avances || []).filter((a) => TAB !== 'verif' || dansPeriode(a.date_virement)).filter((a) => !Q || (a.client + ' ' + a.factures_soldees + ' ' + a.restant).toLowerCase().includes(Q.toLowerCase()));
+  const AV = (S.avances || []).filter((a) => TAB !== 'verif' || avancePeriode(a)).filter((a) => !Q || (a.client + ' ' + a.factures_soldees + ' ' + a.restant).toLowerCase().includes(Q.toLowerCase()));
   let h = `<div class="section">Avances clients à imputer<small>trop-perçus enregistrés, à déduire d'une facture ouverte du même client</small></div>
     <table><thead><tr><th>Client</th><th>Virement</th><th class="num">Avance restante</th><th>Imputer sur</th><th class="num">Décision</th></tr></thead><tbody>`;
   if (!AV.length) h += `<tr><td colspan="5" class="empty">Aucune.</td></tr>`;
@@ -1663,14 +1696,17 @@ function noteEcart(l) {
 /** Ligne mise en avance (« Mettre en avance ») : l'avance existe dans l'outil, la ligne ne se remet pas à traiter. */
 const enAvance = (l) => /^Refusé : Mis en avance : /.test(l.motif || '');
 function coteView() {
-  let L = inTab('cote').filter(match);
+  let L = inTab('cote').filter(match).filter(lignePeriode);
   const mot = (l) => (enAvance(l) ? 'Mis en avance' : l.refuse ? 'Refusé' : l.motif);
   if (FILT.cote) L = L.filter((l) => mot(l) === FILT.cote);
   L.sort((a, b) => (b.refuse ? 1 : 0) - (a.refuse ? 1 : 0) || a.date.localeCompare(b.date));
-  if (!L.length) return `<div class="empty">Aucune ligne.</div>`;
-  let h = `<table><thead><tr><th>Motif</th><th>Date</th><th class="num">Montant</th><th>Libellé</th><th>Banque</th><th class="num">Action</th></tr></thead><tbody>`;
+  let h = resumePeriode(L);
+  if (!L.length) return h + `<div class="empty">Aucune ligne${periodeActive() ? ' sur cette période' : ''}.</div>`;
+  h += `<table><thead><tr><th>Motif</th><th>Date</th><th class="num">Montant</th><th>Libellé</th><th>Banque</th><th class="num">Action</th></tr></thead><tbody>`;
   for (const l of L) {
-    h += `<tr><td><span class="badge ${l.refuse ? 'b-refus' : 'b-cote'}">${esc(enAvance(l) ? l.motif.replace(/^Refusé : /, '') : l.motif)}</span></td><td class="date">${dfr(l.date)}</td><td class="num strong">${eur(l.credit)}</td>
+    // le badge garde un mot court ; la raison complète d'un refus (souvent très longue) passe dessous, sur plusieurs lignes
+    const raison = l.refuse ? String(l.motif || '').replace(/^Refusé\s*:\s*(Mis en avance\s*:\s*)?/, '') : '';
+    h += `<tr><td><span class="badge ${l.refuse ? 'b-refus' : 'b-cote'}">${esc(mot(l))}</span>${raison ? `<div class="expl raison">${esc(raison)}</div>` : ''}</td><td class="date">${dfr(l.date)}</td><td class="num strong">${eur(l.credit)}</td>
      <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div></td><td class="sub">${esc(l.banque)}</td>
      <td class="num">${enAvance(l) ? '<span class="sub">Avance : à imputer dans « À vérifier »</span>' : l.refuse ? `<button class="btn sm" onclick="A.remettre('${l.id}')">Remettre à traiter</button>` : ''}</td></tr>`;
   }
@@ -1686,6 +1722,7 @@ function dejaView() {
   if (FILT.deja === FILT_ANCIEN || FILT.deja === FILT_ANCIEN_SANS) {
     L = lignesAncienCompte().filter(match).filter((l) => FILT.deja === FILT_ANCIEN || !prevenuAncien(l));
   } else L = inTab('deja').filter(match);
+  L = L.filter(lignePeriode);
   // les virements pointés seulement en partie d'abord (repérés aussi après réouverture, grâce au texte enregistré)
   const partiel = (l) => (l.partiel || (l.detail || '').includes('ATTENTION :') ? 1 : 0);
   L.sort((a, b) => partiel(b) - partiel(a) || a.date.localeCompare(b.date));
@@ -1694,7 +1731,8 @@ function dejaView() {
     const T = lignesAncienCompte(), sans = T.filter((l) => !prevenuAncien(l)).length;
     h += `<div class="ctl">Virements pointés reçus depuis le ${dfr(DEBUT_NOUVEAU_RIB)} sur un ancien compte (Banque Populaire, Banque Postale, HSBC) : ${T.length} · ${eur(T.reduce((x, l) => x + l.credit, 0))} · ${sans} client(s) pas encore prévenu(s). « Email au client » confirme le virement et joint le nouveau RIB Themis pour les prochains.</div>`;
   }
-  if (!L.length) return h + `<div class="empty">Aucune ligne.</div>`;
+  h += resumePeriode(L);
+  if (!L.length) return h + `<div class="empty">Aucune ligne${periodeActive() ? ' sur cette période' : ''}.</div>`;
   h += `<table><thead><tr><th>Origine</th><th>Date</th><th class="num">Montant</th><th>Virement</th><th>Pointé sur</th><th class="num"></th></tr></thead><tbody>`;
   for (const l of L) {
     const outil = l.origine === "Pointé par l'outil" || isOk(l);
@@ -1712,11 +1750,11 @@ function chips() {
   let opts = [], key = null;
   if (TAB === 'verif') {
     key = 'verif';
-    const n = (p) => (p === 'Saisi dans Archie sans virement' ? S.orphelins.filter((o) => !o.vu && dansPeriode(o.date)).length
-      : p === 'Avance à imputer' ? (S.avances || []).filter((a) => dansPeriode(a.date_virement)).length : inTab('verif').filter((l) => l.probleme === p && !isOk(l) && dansPeriode(l.date)).length);
+    const n = (p) => (p === 'Saisi dans Archie sans virement' ? S.orphelins.filter((o) => !o.vu && orphelinPeriode(o)).length
+      : p === 'Avance à imputer' ? (S.avances || []).filter(avancePeriode).length : inTab('verif').filter((l) => l.probleme === p && !isOk(l) && lignePeriode(l)).length);
     opts = Object.keys(PB).map((p) => [p, n(p)]).filter((x) => x[1] > 0);
   }
-  if (TAB === 'cote') { key = 'cote'; const m = {}; inTab('cote').forEach((l) => { const k = enAvance(l) ? 'Mis en avance' : l.refuse ? 'Refusé' : l.motif; m[k] = (m[k] || 0) + 1; }); opts = Object.entries(m); }
+  if (TAB === 'cote') { key = 'cote'; const m = {}; inTab('cote').filter(lignePeriode).forEach((l) => { const k = enAvance(l) ? 'Mis en avance' : l.refuse ? 'Refusé' : l.motif; m[k] = (m[k] || 0) + 1; }); opts = Object.entries(m); }
   if (TAB === 'deja') {
     key = 'deja';
     const T = lignesAncienCompte();
@@ -1870,9 +1908,9 @@ window.A = {
   relire: () => { if (S?.status === 'ready' && !S.archieEnCours) analyser({ arrierePlan: true }); },
   onglet: (k) => { TAB = k; SEL = new Set(); render(); },
   tog: (id, on) => { on ? SEL.add(id) : SEL.delete(id); dock(); },
-  togAll: (on) => { inTab('pret').filter(match).filter((l) => !isOk(l) && !isBusy(l)).forEach((l) => (on ? SEL.add(l.id) : SEL.delete(l.id))); renderBody(); },
+  togAll: (on) => { inTab('pret').filter(match).filter((l) => !(HIDE && isOk(l))).filter(lignePeriode).filter((l) => !isOk(l) && !isBusy(l)).forEach((l) => (on ? SEL.add(l.id) : SEL.delete(l.id))); renderBody(); },
   filtre: (k, v) => { FILT[k] = v; renderBody(); },
-  dates: (du, au) => { PER = { du, au }; majPeriode(); },
+  dates: (du, au) => { PER = { ...PER, du, au }; majPeriode(); },
   pick: (id, on) => { if (on) PICK.add(id); else { PICK.delete(id); delete OVR[id]; } renderBody(); },
   ...RU.actions, envoiAuto,
   voirPartis: () => { if (S) { S.voirPartis = !S.voirPartis; renderBody(); } },
