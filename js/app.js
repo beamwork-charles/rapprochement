@@ -1,7 +1,7 @@
 // Écran « Pointage » : connexion, dépôt du relevé, analyse (moteur dans le navigateur), validation vers Archie.
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
-import { lireReleve, fusionnerComptes } from './releve.js?v=20261222-2';
-import * as E from './engine.js?v=20261222-2';
+import { lireReleve, fusionnerComptes } from './releve.js?v=20261222-12';
+import * as E from './engine.js?v=20261222-12';
 import * as RL from './relances.js?v=20261207-1';
 import * as D from './relances-donnees.js?v=20261215-1';
 import { installerRelances } from './relance-ui.js?v=20261207-1';
@@ -781,7 +781,7 @@ async function deposer(fichier) {
     ];
     // même virement sous deux noms d'onglet du même compte (« BPRI » / « Banque Populaire », « BANQUE POSTALE » / « Feuil2 ») :
     // on garde la ligne qui a déjà un historique (connue, pointée, pointée par l'outil), sinon celle de l'ancien nom
-    const rang = (l) => { const o = connus.get(l.id); return (o ? 0 : 8) + (o?.categorie === 'deja' ? 0 : 4) + (o?.origine === "Pointé par l'outil" ? 0 : 2) + (/^(Banque Populaire|Feuil2)$/.test(l.banque) ? 0 : 1); };
+    const rang = (l) => { const o = connus.get(l.id); return (o ? 0 : 8) + (o?.categorie === 'deja' ? 0 : 4) + (o?.origine === "Pointé par l'outil" ? 0 : 2) + (/^(Banque Populaire|Feuil2|THEMIS)$/.test(l.banque) ? 0 : 1); };
     const { garder, ecartes } = fusionnerComptes(cumul, rang);
     const tous = garder.sort((a, b) => a.date.localeCompare(b.date) || a.banque.localeCompare(b.banque) || (a.ligne || 0) - (b.ligne || 0));
     const gardes = new Set(tous.map((l) => l.id));

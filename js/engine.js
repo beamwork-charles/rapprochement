@@ -1,6 +1,6 @@
 // Rapprochement relevé bancaire <-> factures Archie — portage fidèle de src_reference/engine.py.
 // Pur calcul : aucune écriture. Les dates sont des chaînes AAAA-MM-JJ.
-import { unidecode } from './releve.js?v=20261222-2';
+import { unidecode } from './releve.js?v=20261222-12';
 
 export const TOL = 0.05;
 const TAG_RE = /\[RAPPRO:([0-9a-f]{10})\]/;
@@ -459,6 +459,25 @@ export function run(bank, inv, pay, decisions, historique = []) {
     return true;
   };
 
+  // N° cité appartenant à un client que le libellé ne nomme pas, alors qu'il nomme un AUTRE client (constat du 22/12/2026) :
+  // mauvais préfixe de bâtiment (« SAMUEL GAILLARD FAC 2026 001021 » pour FA02-2026-001021, proposé à FUTUR PARFAIT) ou n° tronqué
+  // (« GEM CAPITAL … FAC20260010 »). Le virement n'est alors jamais « Prêt à pointer » : il passe en « Facture à confirmer ».
+  // Un payeur d'une autre entité mais du même groupe ou du même représentant (SERENITINE / HIVERNA) n'est pas un conflit.
+  const nomme = (i, l) => nameScore(i.vars, l.norm) >= 88 || (split(i.core_mgr).length >= 2 && nameScore(i.core_mgr, l.norm) >= 88);
+  // nom tronqué par la banque (« HELIOS INVESTMENT PARTNE ») : un mot distinctif du client cité suffit à écarter le conflit
+  const enPartie = (i, l) => { const mots = split(l.norm); return i.vars.some((v) => split(v).some((t) => t.length >= 4 && distinctif(t) && mots.includes(t))); };
+  const clientNomme = (l, citeesL) => {
+    if (citeesL.some((i) => nomme(i, l) || enPartie(i, l))) return null;
+    const lie = (i) => citeesL.some((c) => c.core === i.core || (c.group_uuid && c.group_uuid === i.group_uuid) || (c.core_mgr && c.core_mgr === i.core_mgr));
+    const L = inv.filter((i) => i.reste_cur > TOL && i.state !== 'draft' && emiseAvant(i, l) && !lie(i) && nameScore(i.vars, l.norm) >= 88);
+    if (!L.length) return null;
+    const cles = new Set(l.refs.map(([, n, an]) => cleNum(n, an)));
+    const memeNumero = L.filter((i) => i.key && cles.has(cleNum(i.key[1], i.key[2])));
+    const exact = L.filter((i) => Math.abs(i.reste_cur - l.credit) <= TOL).sort(byKey((i) => [memeNumero.includes(i) ? 0 : 1, i.date]));
+    const seul = new Set(exact.map((i) => i.core)).size === 1 || memeNumero.includes(exact[0]); // deux clients possibles : on ne devine pas
+    return { client: (exact[0] || memeNumero[0] || L[0]).client, facture: exact.length && seul ? exact[0] : null };
+  };
+
   const aRepartir = []; // traités après tous les montants exacts, pour ne jamais leur prendre une facture
   const order = clients.filter((l) => !l.tab).sort(byKey((x) => [x.refs.length ? 0 : 1, x.date, -x.credit]));
   for (const l of order) {
@@ -482,6 +501,13 @@ export function run(bank, inv, pay, decisions, historique = []) {
     if (found.length) {
       const openf = found.filter((i) => i.reste_cur > TOL && i.state !== 'draft');
       const closed = found.filter((i) => !openf.includes(i));
+      const autre = clientNomme(l, found);
+      const alerte = autre ? `N° ${found.map((i) => i.ref).join(', ')} cité : facture de ${found[0].client}, mais le virement semble venir de ${autre.client}` : '';
+      if (autre?.facture) {
+        add(l, autre.facture, Math.min(A, autre.facture.reste_cur));
+        setVerif(l, 'confirmer', 0, `${alerte}, qui doit exactement ce montant sur ${autre.facture.ref} : c'est elle qui est proposée`);
+        continue;
+      }
       if (openf.length) {
         const [res, gap] = allocate(l, openf);
         if (res === 'ok') { l.tab = 'pret'; l.regle = 'N° de facture dans le libellé'; }
@@ -492,6 +518,9 @@ export function run(bank, inv, pay, decisions, historique = []) {
         } else setVerif(l, 'confirmer', 0, "Le surplus du virement solde exactement d'autres factures du même client, non citées dans le libellé");
       } else {
         setVerif(l, 'doublon', A, 'Facture déjà payée dans Archie : ' + closed.map((i) => `${i.ref}`).join(', ') + ' — vérifier le paiement saisi');
+      }
+      if (autre) { // montant sans correspondance exacte chez le client nommé : la proposition reste, mais jamais « prête »
+        if (l.tab === 'pret') { delete l.regle; setVerif(l, 'confirmer', 0, `${alerte} : à vérifier avant de valider`); } else l.detail = `${alerte}. ${l.detail}`;
       }
       continue;
     }

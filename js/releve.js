@@ -56,18 +56,30 @@ function sansEnTeteThemis(XLSX, rows) {
 const FAMILLES = [
   { famille: 'Banque Populaire', noms: /^(banque populaire|bpri|bred banque populaire)$/i },
   { famille: 'Banque Postale', noms: /^(banque postale|la banque postale|lbp|feuil2)$/i },
+  { famille: 'Themis', noms: /^(themis|themis banque|exportmouvements(\s*\(\d+\))?)$/i }, // « ExportMouvements (16) » : nom d'export de Themis Banque
 ];
 export const familleCompte = (nom) => (FAMILLES.find((f) => f.noms.test(String(nom || '').trim())) || {}).famille || String(nom || '').trim();
+/** Références bancaires d'un libellé (suites d'au moins 14 lettres/chiffres comportant un chiffre). Deux libellés qui en portent
+ *  chacun une, différente, sont deux virements distincts (trois domiciliations de 72 € de MONTAIGNE CONCIERGERIE le 01/10/2026). */
+const references = (t) => (String(t || '').toUpperCase().match(/[A-Z0-9]{14,}/g) || []).filter((x) => /\d/.test(x));
+const referencesDistinctes = (a, b) => {
+  const ra = references(a), rb = references(b);
+  return ra.length > 0 && rb.length > 0 && !ra.some((x) => rb.some((y) => x.startsWith(y) || y.startsWith(x)));
+};
+/** Libellé qui n'indique pas le payeur (compacté : lettres et chiffres seulement). */
+const ANONYME = /^(VIR(EMENT)?)(INST(ANTANE)?|SEPA|EXTERIEUR|RECU)*$/;
 const compact = (t) => unidecode(String(t || '')).toUpperCase().replace(/[^A-Z0-9]/g, '');
 
 /**
  * Écarte les doublons « même virement sous un autre nom d'onglet du même compte ». Il faut toujours même famille de compte,
  * même date et mêmes montants, puis, du plus sûr au moins sûr :
- *   1. libellé identique (aux espaces et à la ponctuation près) ;
+ *   1. libellé identique (aux espaces et à la ponctuation près), puis l'un contenu au début de l'autre ;
  *   2. même début de libellé (24 caractères utiles) : les exports tronquent différemment les noms et les références
  *      (« X INTERNET UNLIMITED MPANY » / « … COMPANY », « FA03-2026-00086 » / « FA03-2026-000860 ») ;
  *   3. il ne reste qu'une ligne de chaque côté pour ce jour et ce montant, et leurs libellés finissent pareil (5 caractères
  *      utiles : « 4 46327 » / « MONSIEUR MARC ANTOINE MA 46327 »).
+ *   4. il ne reste qu'une ligne de chaque côté et l'un des deux libellés ne dit pas qui paie (« VIR INST EXTERIEUR RECU ») :
+ *      même compte, même jour, même montant (Oxera, 32 322,32 € du 17/12/2026).
  * Deux lignes du MÊME onglet ne sont jamais fusionnées (deux virements identiques le même jour restent deux virements) et
  * chaque ligne n'en absorbe qu'une. On garde la ligne de rang le plus faible (rang(op) fourni : déjà connue, déjà pointée…).
  * @param ops  [{ id, banque, date, credit, debit, texte }]
@@ -84,10 +96,15 @@ export function fusionnerComptes(ops, rang = () => 0) {
     const pris = new Set();
     const regles = [
       (ta, tb) => ta === tb,
+      (ta, tb) => Math.min(ta.length, tb.length) >= 24 && (ta.startsWith(tb) || tb.startsWith(ta)),
       (ta, tb) => ta.length >= 24 && ta.slice(0, 24) === tb.slice(0, 24),
       (ta, tb, a, b) => {
         const libres = tri.filter((o) => !pris.has(o));
         return libres.length === 2 && libres.includes(a) && libres.includes(b) && ta.length >= 5 && ta.slice(-5) === tb.slice(-5);
+      },
+      (ta, tb, a, b) => {
+        const libres = tri.filter((o) => !pris.has(o));
+        return libres.length === 2 && libres.includes(a) && libres.includes(b) && (ANONYME.test(ta) || ANONYME.test(tb));
       },
     ];
     for (const regle of regles) {
@@ -95,6 +112,7 @@ export function fusionnerComptes(ops, rang = () => 0) {
         if (pris.has(a)) continue;
         for (const b of tri) {
           if (b === a || pris.has(b) || b.banque === a.banque || rang(b) < rang(a)) continue;
+          if (referencesDistinctes(a.texte, b.texte)) continue;
           if (!regle(compact(a.texte), compact(b.texte), a, b)) continue;
           pris.add(a); pris.add(b); ecartes.push({ op: b, gardee: a }); break;
         }
