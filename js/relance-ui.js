@@ -19,7 +19,7 @@
 //                 Oscar autonome) ; null ou absent : lecture et écriture directes avec la session du compte (sb()).
 //                 Mêmes méthodes que « direct » ci-dessous. En relais, test et copie partent à l'adresse « Réponses à ».
 // Les boutons des fenêtres appellent window.A.* : la page y range les actions renvoyées (actions) et A.fermer.
-import * as RL from './relances.js?v=20261223-3';
+import * as RL from './relances.js?v=20261223-4';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const eur = (v) => (v == null ? '' : Number(v).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €');

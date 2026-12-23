@@ -2,9 +2,9 @@
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
 import { lireReleve, fusionnerComptes } from './releve.js?v=20261222-12';
 import * as E from './engine.js?v=20261222-12';
-import * as RL from './relances.js?v=20261223-3';
-import * as D from './relances-donnees.js?v=20261223-3';
-import { installerRelances } from './relance-ui.js?v=20261223-3';
+import * as RL from './relances.js?v=20261223-4';
+import * as D from './relances-donnees.js?v=20261223-4';
+import { installerRelances } from './relance-ui.js?v=20261223-4';
 
 const C = window.CONFIG || {};
 const XLSX = window.XLSX;
@@ -332,7 +332,7 @@ function relancesView() {
   const q = Q.toLowerCase();
   const L = R.clients.filter((c) => (!c.parti || S.voirPartis) && (!Q || (c.client + ' ' + c.factures.map((f) => f.ref).join(' ')).toLowerCase().includes(q)));
   { const T = aCocher(); h += `<div class="tools" id="rel-sel">${barreSel()}</div>`;
-  h += `<table><thead><tr><th style="width:28px"><input type="checkbox" class="cb" id="rel-tout" ${T.length && T.every((c) => selRel().has(c.group_uuid)) ? 'checked' : ''} ${T.length ? '' : 'disabled'} onchange="A.selTout(this.checked)" title="Cocher les clients à relancer aujourd'hui (avec un contact, impayé non couvert par un avoir)"></th><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th><th class="num">Action</th></tr></thead><tbody>`; }
+  h += `<table class="rel"><thead><tr><th style="width:28px"><input type="checkbox" class="cb" id="rel-tout" ${T.length && T.every((c) => selRel().has(c.group_uuid)) ? 'checked' : ''} ${T.length ? '' : 'disabled'} onchange="A.selTout(this.checked)" title="Cocher les clients à relancer aujourd'hui (avec un contact, impayé non couvert par un avoir)"></th><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th><th class="num">Action</th></tr></thead><tbody>`; }
   if (!L.length) h += `<tr><td colspan="8" class="empty">Aucune facture en retard.</td></tr>`;
   for (const c of L) {
     const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span> · ${esc(f.site)} · <span class="insec">éch. ${dfr(f.echeance)} · ${eur(f.reste)}</span></div>`).join('') + (c.factures.length > 6 ? `<div class="sub">+ ${c.factures.length - 6} autre(s)</div>` : '');
