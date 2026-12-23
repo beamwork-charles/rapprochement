@@ -79,12 +79,66 @@ export function variablesRelance(client, dateEnvoi, historique = [], trame = '',
     trame,
     signature: SIGNATURE,
     rib,
+    prenom: prenomClient(client),
   };
 }
-/** Remplace les {variables} ; une variable inconnue est laissée telle quelle pour être repérée à la relecture. */
+
+// ---- « Bonjour Prénom, » (demande de Charles, 23/12/2026)
+const lettres = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]/g, '');
+const PAS_UN_PRENOM = new Set(['admin', 'administration', 'administrateur', 'compta', 'comptabilite', 'accounting', 'accounts', 'service', 'contact', 'facturation', 'facture', 'factures', 'finance', 'direction', 'accueil', 'office', 'team', 'equipe', 'the', 'societe', 'test']);
+const METIER = new Set(['avocat', 'avocats', 'avocate', 'conseil', 'consulting', 'pro', 'notaire', 'architecte', 'associes']);
+/**
+ * Prénom à mettre après « Bonjour », ou '' (l'email commence alors par « Bonjour, »). Archie donne le responsable du client
+ * (« Paul Martin ») mais masque son adresse : son prénom n'est repris que si une des adresses qui reçoivent l'email est
+ * visiblement la sienne (paul.martin@, pmartin@, paul@, pm@). Une adresse de service (finance@) ou celle d'une autre
+ * personne ne donne jamais de prénom : mieux vaut aucun prénom qu'un mauvais.
+ * @param noms      nom complet du responsable, ou liste de noms possibles
+ * @param contacts  adresses qui reçoivent l'email
+ */
+export function prenomContact(noms, contacts) {
+  for (const brut of [noms].flat()) {
+    const mots = String(brut || '').replace(/^\s*(monsieur|madame|mademoiselle|mme|mlle|mr|m)\b\.?\s*/i, '').trim().split(/\s+/).filter(Boolean);
+    const p = lettres(mots[0]);
+    if (mots.length < 2 || p.length < 2 || PAS_UN_PRENOM.has(p)) continue;
+    const nom = lettres(mots.slice(1).join(''));
+    const morceauxNom = [nom, ...mots.slice(1).flatMap((m) => [m, ...m.split('-')]).map(lettres)].filter((m) => m.length >= 4);
+    const sigles = new Set([mots.map((m) => lettres(m)[0]).join(''), mots.flatMap((m) => m.split('-')).map((m) => lettres(m)[0]).join('')]);
+    const sigleP = mots[0].split('-').map((m) => lettres(m)[0]).join(''); // Marc-Antoine → ma
+    const sienne = (adresse) => {
+      const local = String(adresse || '').split('@')[0], tout = lettres(local);
+      const parts = local.split(/[._+-]+/).map(lettres).filter(Boolean);
+      if (!tout) return false;
+      if (parts[0] === p || lettres(local.split(/[._+]/)[0]) === p || tout === p + nom || tout === nom + p || (nom.length >= 2 && tout === p[0] + nom) || (tout.length >= 2 && sigles.has(tout))) return true;
+      if (parts.includes(p) && parts.some((x) => morceauxNom.includes(x))) return true; // nom.prenom@
+      if (p.length >= 4 && tout.startsWith(p) && nom && tout[p.length] === nom[0]) return true; // pauldeb@ pour Paul De Blois
+      // nom de famille reconnu : devant, rien ou le début du prénom ; derrière, rien ou un métier (anne.dupont@ ou dupont.anne@ n'est pas Pierre Dupont)
+      return morceauxNom.some((m) => {
+        const i = tout.indexOf(m), avant = tout.slice(0, Math.max(i, 0)), apres = tout.slice(i + m.length);
+        if (i < 0) return false;
+        return i === 0 ? !apres || apres === p[0] || METIER.has(apres) : avant === p[0] || p.startsWith(avant) || avant === sigleP;
+      });
+    };
+    if (!(contacts || []).some(sienne)) continue;
+    const m = mots[0];
+    return m === m.toUpperCase() || m === m.toLowerCase() ? m.toLowerCase().replace(/(^|[-'’])(\p{L})/gu, (x, a, b) => a + b.toUpperCase()) : m;
+  }
+  return '';
+}
+/** Prénom à employer pour un client du calendrier (outil de Patrick et tableau de bord). */
+export const prenomClient = (c) => prenomContact([...new Set([...(c.factures || []).map((f) => f.manager), c.manager]), c.particulier ? c.client : ''], c.contacts);
+/** « Bonjour, » en tête de l'email devient « Bonjour Prénom, » ; sans prénom, ou si la première ligne a été changée, rien ne bouge. */
+export function saluer(texte, prenom) {
+  return String(texte ?? '').replace(/^(\s*Bonjour)[ \t]*,/, (m, b) => (prenom ? `${b} ${prenom},` : `${b},`));
+}
+/** Destinataires changés : le prénom posé par l'outil est remplacé (ou retiré) ; une première ligne écrite à la main reste. */
+export function changerPrenom(texte, ancien, nouveau) {
+  const t = String(texte ?? ''), debut = `Bonjour${ancien ? ' ' + ancien : ''},`;
+  return t.startsWith(debut) ? `Bonjour${nouveau ? ' ' + nouveau : ''},${t.slice(debut.length)}` : t;
+}
+/** Remplace les {variables} et ajoute le prénom après « Bonjour » ; une variable inconnue est laissée telle quelle pour être repérée à la relecture. */
 export function rendreModele(texte, vars) {
   // une variable vide (ex. {rib} sans RIB à joindre) ne laisse pas de paragraphe blanc
-  return String(texte).replace(/\{([a-z_]+)\}/g, (m, k) => (k in vars ? vars[k] : m)).replace(/\n{3,}/g, '\n\n');
+  return saluer(String(texte).replace(/\{([a-z_]+)\}/g, (m, k) => (k in vars ? vars[k] : m)).replace(/\n{3,}/g, '\n\n'), vars.prenom);
 }
 /** Code du modèle à utiliser pour un niveau donné. */
 export const modelePour = (niveau, particulier) => (niveau === 4 && particulier ? 'niveau4_particulier' : niveau === 5 ? 'alerte5' : `niveau${niveau}`);

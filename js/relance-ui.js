@@ -19,7 +19,7 @@
 //                 Oscar autonome) ; null ou absent : lecture et écriture directes avec la session du compte (sb()).
 //                 Mêmes méthodes que « direct » ci-dessous. En relais, test et copie partent à l'adresse « Réponses à ».
 // Les boutons des fenêtres appellent window.A.* : la page y range les actions renvoyées (actions) et A.fermer.
-import * as RL from './relances.js?v=20261207-1';
+import * as RL from './relances.js?v=20261223-1';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const eur = (v) => (v == null ? '' : Number(v).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €');
@@ -170,10 +170,12 @@ export function installerRelances(ctx) {
     const trame = (S().modeles.find((x) => x.code === 'ultime') || {}).corps || '';
     const histoNiveaux = H.filter((h) => h.niveau).map((h) => ({ niveau: h.niveau, date: jourParis(h.quand) })).reverse();
     const d = { code: p.code, a: (c.contacts || []).join(', '), repondre: USER.email, factures: true, rib: Boolean(S().rib), copie: false, service: RL.SERVICE_DEFAUT, renvoi: false };
+    const prenomA = () => RL.prenomClient({ ...c, contacts: String(d.a || '').toLowerCase().split(/[\s,;]+/).filter(Boolean) }); // prénom d'après le champ « À »
     const remplir = () => {
       const mo = S().modeles.find((x) => x.code === d.code) || {};
       const v = RL.variablesRelance(c, auj, histoNiveaux, trame, d.rib && S().rib ? S().rib.mention : '');
       v.signature = ''; // la fonction d'envoi pose la signature (service + logo)
+      v.prenom = d.prenom = prenomA();
       d.objet = RL.rendreModele(mo.objet || '', v); d.texte = RL.rendreModele(mo.corps || '', v).replace(/\s+$/, '');
       if (d.factures === false) d.texte = phraseFactures(d.texte, false);
       d.statutModele = mo.statut;
@@ -214,6 +216,7 @@ export function installerRelances(ctx) {
       $('#rl-objet').value = d.objet; $('#rl-texte').value = d.texte;
       $('#rl-statut').textContent =d.statutModele === 'valide' ? '' : 'Texte par défaut encore en brouillon : relisez-le avant d\'envoyer. ';
     });
+    $('#rl-a').addEventListener('change', () => { lire(); const p = prenomA(); $('#rl-texte').value = d.texte = RL.changerPrenom(d.texte, d.prenom, p); d.prenom = p; });
     $('#rl-rib')?.addEventListener('change', (e) => { lire(); d.rib = e.target.checked; $('#rl-texte').value = d.texte = phraseRib(d.texte, d.rib); });
     $('#rl-factures').addEventListener('change', (e) => { lire(); d.factures = e.target.checked; $('#rl-texte').value = d.texte = phraseFactures(d.texte, d.factures); });
     $('#rl-test').onclick = () => { lire(); envoyerRelance(c, d, true); };
@@ -341,7 +344,7 @@ export function installerRelances(ctx) {
       <p class="sub">Chaque client reçoit le texte du modèle indiqué, sans retouche, avec ses factures. Juste avant chaque envoi, les factures sont relues dans Archie : une facture payée ou modifiée bloque l'envoi pour ce client. Pour adapter le texte d'un client, relancez-le seul.</p>
       <div class="masse-liste"><table><thead><tr><th style="width:28px"></th><th>Client</th><th>Modèle</th><th class="num">Reste dû</th><th style="width:210px">État</th></tr></thead><tbody>
       ${M.L.map((x, i) => `<tr class="${x.motif ? 'err' : ''}"><td>${x.motif || x.etat === 'ok' ? '' : `<input type="checkbox" class="cb" ${x.coche ? 'checked' : ''} ${bloque ? 'disabled' : ''} onchange="A.masseCoche(${i},this.checked)">`}</td>
-        <td><div class="strong">${esc(x.c.client)}</div><div class="sub">${x.c.factures.length} facture(s) · retard ${x.c.retard_max} j</div>${x.c.contacts?.length ? `<div class="sub" style="overflow-wrap:anywhere">✉ ${esc(x.c.contacts.join(', '))}</div>` : ''}</td>
+        <td><div class="strong">${esc(x.c.client)}</div><div class="sub">${x.c.factures.length} facture(s) · retard ${x.c.retard_max} j</div>${x.c.contacts?.length ? `<div class="sub" style="overflow-wrap:anywhere">✉ ${esc(x.c.contacts.join(', '))} · « ${esc(RL.saluer('Bonjour,', RL.prenomClient(x.c)))} »</div>` : ''}</td>
         <td>${x.motif ? '' : `<select class="search" style="width:auto;max-width:300px;padding:4px 8px;font-size:12.5px" ${bloque || x.etat === 'ok' ? 'disabled' : ''} onchange="A.masseModele(${i},this.value)">${codes(x.c).map((k) => `<option value="${k}" ${k === x.code ? 'selected' : ''}>${esc(libModele(k))}${k === x.propose ? ' (proposé)' : ''}</option>`).join('')}</select>`}</td>
         <td class="num strong">${eur(x.c.total)}</td><td>${etat(x)}</td></tr>`).join('')}
       </tbody></table></div>

@@ -2,9 +2,9 @@
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
 import { lireReleve, fusionnerComptes } from './releve.js?v=20261222-12';
 import * as E from './engine.js?v=20261222-12';
-import * as RL from './relances.js?v=20261207-1';
-import * as D from './relances-donnees.js?v=20261215-1';
-import { installerRelances } from './relance-ui.js?v=20261207-1';
+import * as RL from './relances.js?v=20261223-1';
+import * as D from './relances-donnees.js?v=20261223-1';
+import { installerRelances } from './relance-ui.js?v=20261223-1';
 
 const C = window.CONFIG || {};
 const XLSX = window.XLSX;
@@ -212,6 +212,7 @@ function apercu(m) {
   if (!c) return '<span class="sub">Aucun client en retard pour l\'aperçu.</span>';
   const trame = (S.modeles.find((x) => x.code === 'ultime') || {}).corps || '';
   const v = RL.variablesRelance(c, S.relances.creneau, [], trame, m.destinataire !== 'interne' && S.rib ? S.rib.mention : '');
+  if (m.destinataire === 'interne') v.prenom = ''; // l'alerte part à Oscar et Charles, pas au client
   const objet = $(`#mo-${m.code}`)?.value ?? m.objet, corps = $(`#mc-${m.code}`)?.value ?? m.corps;
   return `<div class="sub">Aperçu avec ${esc(c.client)} (envoi le ${dfr(S.relances.creneau)})</div>
     <div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:6px;background:#fff">
@@ -226,7 +227,7 @@ function textesView() {
   const nbAuto = S.modeles.filter((m) => m.envoi_auto).length;
   let h = `<div class="info"><b>Textes des relances : ${nbValides}/${S.modeles.length} validés.</b> Aucun envoi n'est possible tant que tous ne sont pas validés.
     <br><b>Envoi automatique à l'échéance : ${nbAuto ? `${nbAuto}/${S.modeles.length} activé${nbAuto > 1 ? 's' : ''}` : 'tout est désactivé'}.</b> L'envoi automatique n'est pas encore en service : chaque interrupteur indique si ce texte partira seul, sans relecture, à l'échéance de son niveau quand il le sera. Seul un texte validé peut être activé.
-    Variables : ${RL.VARIABLES.map((v) => `<code>{${v}}</code>`).join(' ')}.
+    Variables : ${RL.VARIABLES.map((v) => `<code>{${v}}</code>`).join(' ')}. Le prénom du contact est ajouté tout seul après « Bonjour » quand il est connu.
     <button class="btn sm" style="margin-left:8px" onclick="A.vueRelances('calendrier')">Retour au calendrier</button></div>
     <div class="tools"><label class="sub">Aperçu avec le client <select class="search" style="width:320px" onchange="A.apercuClient(this.value)">${clients.slice(0, 200).map((c) => `<option value="${esc(c.cle)}" ${exempleClient('').cle === c.cle ? 'selected' : ''}>${esc(c.client)} · ${c.factures.length} facture(s)${c.particulier ? ' · particulier' : ''}</option>`).join('')}</select></label></div>`;
   for (const m of S.modeles) {
@@ -677,7 +678,7 @@ async function analyser({ arrierePlan = false } = {}) {
     .map((i) => ({ uuid: i.uuid, space: i.space, ref: i.ref, client: i.client, site: i.site, reste: i.reste, date: i.date, group_uuid: i.group_uuid }))
     .sort((a, b) => (a.ref || '').localeCompare(b.ref || ''));
   // toutes les factures lues (y compris réglées), avec leurs adresses de facturation : pour préparer les emails aux clients
-  S.toutesFactures = new Map(R.invoices.filter((i) => i.ref).map((i) => [i.ref, { uuid: i.uuid, space: i.space, ref: i.ref, client: i.client, group_uuid: i.group_uuid, reste: i.reste, contacts: i.contacts || [], date: i.date || null, echeance: i.echeance || null }]));
+  S.toutesFactures = new Map(R.invoices.filter((i) => i.ref).map((i) => [i.ref, { uuid: i.uuid, space: i.space, ref: i.ref, client: i.client, group_uuid: i.group_uuid, reste: i.reste, manager: i.manager || '', contacts: i.contacts || [], date: i.date || null, echeance: i.echeance || null }]));
   if (arrierePlan) {
     // les pointages faits pendant la relecture restent affichés ; la sélection ne garde que les lignes encore à pointer
     const pret = new Set(inTab('pret').filter((l) => !isOk(l)).map((l) => l.id));
@@ -1448,14 +1449,25 @@ function emailVirement(id, avec = []) {
   });
 }
 
+/** Responsables connus d'un client dans Archie (factures lues, sinon calendrier des relances) : pour « Bonjour Prénom, ». */
+function responsables(group_uuid) {
+  if (!group_uuid) return [];
+  const F = [...(S.toutesFactures?.values() || [])].filter((i) => i.group_uuid === group_uuid).map((i) => i.manager);
+  const c = (S.relances?.clients || []).find((x) => x.group_uuid === group_uuid);
+  return [...new Set([...F, c?.manager, c?.particulier ? c.client : ''].filter(Boolean))];
+}
 /** Fenêtre d'email : destinataires, objet et texte modifiables, puis « Envoyer ». */
 function emailBox(ctx) {
+  // « Bonjour, » devient « Bonjour Prénom, » si une des adresses est celle du responsable du client
+  const prenomDe = (a) => RL.prenomContact(responsables(ctx.group_uuid), adresses(a));
+  const saluer = (t, a) => RL.saluer(t, prenomDe(a));
   const d = BROUILLONS[ctx.cle] || (BROUILLONS[ctx.cle] = { a: ctx.destinataires.join(', '), objet: ctx.objet, texte: ctx.texte, copie: true, service: ctx.service || RL.SERVICE_DEFAUT, modifieA: false, nouveau: true, modele: ctx.modeles?.[0]?.id || null, parModele: {}, pdf: !!ctx.modeles?.[0]?.pdf });
   if (d.nouveau && ctx.modeleDefaut) { // ouvert directement sur le modèle demandé (complément de virement : RIB joint)
     const mo = (ctx.modeles || []).find((x) => x.id === ctx.modeleDefaut);
     if (mo) { d.modele = mo.id; d.objet = mo.objet; d.texte = mo.texte; d.rib = !!mo.rib; d.pdf = !!mo.pdf; }
   }
   const modeles = ctx.modeles || [];
+  if (d.nouveau) d.texte = saluer(d.texte, d.a);
   const repris = !d.nouveau; d.nouveau = false;
   const m = $('#modal');
   m.className = 'modal large'; m.dataset.cle = ctx.cle;
@@ -1499,7 +1511,7 @@ function emailBox(ctx) {
     sauver(); d.parModele[d.modele] = { objet: d.objet, texte: d.texte };
     d.modele = e.target.value;
     const mo = modeles.find((x) => x.id === d.modele), deja = d.parModele[d.modele];
-    d.objet = deja?.objet ?? mo.objet; d.texte = deja?.texte ?? mo.texte;
+    d.objet = deja?.objet ?? mo.objet; d.texte = deja?.texte ?? saluer(mo.texte, d.a);
     $('#em-objet').value = d.objet; $('#em-texte').value = d.texte;
     if (mo.rib) { d.rib = true; $('#em-rib').checked = true; }
     d.pdf = !!mo.pdf; if ($('#em-fac')) $('#em-fac').checked = d.pdf;
@@ -1522,6 +1534,9 @@ function emailBox(ctx) {
       if (!d.modifieA) {
         d.a = [...new Set([...adresses(d.a), ...(data.destinataires || [])])].join(', ');
         if (m.dataset.cle === ctx.cle && $('#em-a')) $('#em-a').value = d.a;
+        // adresses connues seulement maintenant : le prénom s'ajoute si la première ligne est encore « Bonjour, »
+        const t = /^\s*Bonjour,/.test(d.texte) ? saluer(d.texte, d.a) : d.texte;
+        if (t !== d.texte) { d.texte = t; if (m.dataset.cle === ctx.cle && $('#em-texte')) $('#em-texte').value = t; }
       }
       d.adressesArchie = data.destinataires?.length ? '— adresses de facturation lues dans Archie' : "— aucune adresse de facturation dans Archie : saisissez-la";
       info(d.adressesArchie);
