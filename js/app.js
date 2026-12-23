@@ -2,9 +2,9 @@
 // Portage de src_reference/ui/index.html + server.py sur Supabase.
 import { lireReleve, fusionnerComptes } from './releve.js?v=20261222-12';
 import * as E from './engine.js?v=20261222-12';
-import * as RL from './relances.js?v=20261223-1';
-import * as D from './relances-donnees.js?v=20261223-1';
-import { installerRelances } from './relance-ui.js?v=20261223-1';
+import * as RL from './relances.js?v=20261223-3';
+import * as D from './relances-donnees.js?v=20261223-3';
+import { installerRelances } from './relance-ui.js?v=20261223-3';
 
 const C = window.CONFIG || {};
 const XLSX = window.XLSX;
@@ -186,7 +186,7 @@ function avoirClient(c) {
 // ---- relances envoyées à la main (étape 1, demande de Charles du 30/11/2026) : fonction « relance », rien d'automatique
 // règles et libellés communs avec le Recouvrement du tableau de bord (relances.js)
 const { NIVEAU_MODELE, relanceProposee, libModele } = RL;
-/** Colonne « Dernière relance » (même affichage que le tableau de bord) : niveau, jour, heure et auteur, puis rappels Archie. */
+/** Colonne « Dernière relance » (même affichage que le tableau de bord) : date, niveau, moyen et auteur, commentaire, rappels Archie. */
 const derniereRelance = (c) => RL.derniereRelanceHtml(c, S.relances.aujourdhui);
 
 // Fenêtres « Relancer », « Historique », « Relance groupée » et « voir l'email » : communes avec le Recouvrement du tableau
@@ -335,13 +335,13 @@ function relancesView() {
   h += `<table><thead><tr><th style="width:28px"><input type="checkbox" class="cb" id="rel-tout" ${T.length && T.every((c) => selRel().has(c.group_uuid)) ? 'checked' : ''} ${T.length ? '' : 'disabled'} onchange="A.selTout(this.checked)" title="Cocher les clients à relancer aujourd'hui (avec un contact, impayé non couvert par un avoir)"></th><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th><th class="num">Action</th></tr></thead><tbody>`; }
   if (!L.length) h += `<tr><td colspan="8" class="empty">Aucune facture en retard.</td></tr>`;
   for (const c of L) {
-    const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span> · ${esc(f.site)} · éch. ${dfr(f.echeance)} · ${eur(f.reste)}</div>`).join('') + (c.factures.length > 6 ? `<div class="sub">+ ${c.factures.length - 6} autre(s)</div>` : '');
+    const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span> · ${esc(f.site)} · <span class="insec">éch. ${dfr(f.echeance)} · ${eur(f.reste)}</span></div>`).join('') + (c.factures.length > 6 ? `<div class="sub">+ ${c.factures.length - 6} autre(s)</div>` : '');
     h += `<tr class="${c.exclu || c.parti ? 'err' : ''}"><td>${caseRel(c)}</td><td><div class="strong">${esc(c.client)}</div>${c.particulier ? '<span class="badge b-part">Particulier : pas de frais de 40 €</span> ' : ''}${c.parti ? `<span class="badge b-refus">${esc(RL.MOTIF_PARTI)} : non relancé</span> ` : ''}${c.exclu ? `<span class="badge b-refus">Exclu${c.exclu.motif ? ' : ' + esc(c.exclu.motif) : ''}</span>` : ''}${avoirClient(c)}
         ${c.contacts?.length ? `<div class="sub" title="Contacts de facturation Archie : seuls destinataires des relances">✉ ${esc(c.contacts.join(', '))}</div>` : '<div class="sub">aucun contact de facturation dans Archie</div>'}</td>
       <td class="facs">${facs}</td><td class="num strong">${eur(c.total)}</td><td class="num">${c.retard_max} j</td>
       <td class="derniere">${derniereRelance(c)}</td>
       <td>${c.parti ? '<span class="sub">aucune (plus d\'abonnement)</span>' : c.exclu ? '<span class="sub">aucune (exclu)</span>' : (() => { const p = relanceProposee(c, R.aujourdhui); return `<span class="badge b-niv">${esc(libModele(p.code))}</span><div class="sub">${p.aRelancer ? 'à relancer' : `pas avant le ${dfr(p.des)}`}</div>`; })()}</td>
-      <td class="num" style="white-space:nowrap">${!c.group_uuid ? '' : `${!c.exclu && !c.parti ? `<button class="btn sm primary" onclick="A.relanceBox('${c.group_uuid}')">Relancer</button> ` : ''}<button class="btn sm" onclick="A.historiqueBox('${c.group_uuid}')">Historique</button> ${c.exclu ? `<button class="btn sm" onclick="A.reintegrer('${c.group_uuid}')">Réintégrer</button>` : `<button class="btn sm danger" onclick="A.exclureBox('${c.group_uuid}')">Exclure</button>`}`}</td></tr>`;
+      <td class="num"><div class="boutons">${!c.group_uuid ? '' : `${!c.exclu && !c.parti ? `<button class="btn sm primary" onclick="A.relanceBox('${c.group_uuid}')">Relancer</button>` : ''}<button class="btn sm" onclick="A.noterBox('${c.group_uuid}')" title="Relance faite par téléphone ou de vive voix">Noter une relance</button><button class="btn sm" onclick="A.historiqueBox('${c.group_uuid}')">Historique</button>${c.exclu ? `<button class="btn sm" onclick="A.reintegrer('${c.group_uuid}')">Réintégrer</button>` : `<button class="btn sm danger" onclick="A.exclureBox('${c.group_uuid}')">Exclure</button>`}`}</div></td></tr>`;
   }
   return h + `</tbody></table>`;
 }
@@ -998,8 +998,8 @@ function pretView() {
       <td><div class="strong">${esc(cli)}</div><div class="sub">${badgeAppris(l)}${esc(l.regle)}</div></td>
       <td class="prop">${propsCell(l)}</td>
       <td class="num strong">${eur(l.credit)}</td>
-      <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div><div class="sub">${esc(l.banque)}</div>${isErr(l) ? `<div class="errmsg">${esc(act(l).message)}</div>` : ''}</td>
-      <td class="ck">${statusCell(l, !ecritureImpossible())}</td></tr>`;
+      <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div><div class="sub">${esc(l.banque)}</div>${isErr(l) ? `<div class="errmsg">${esc(act(l).message)}</div>` : ''}${isOk(l) ? etatEmail(l.id) : ''}</td>
+      <td class="ck">${statusCell(l, !ecritureImpossible())}${isOk(l) ? boutonEmail(l) : ''}</td></tr>`;
   }
   return h + `</tbody></table>`;
 }
@@ -1016,7 +1016,7 @@ function validerSel() {
   if (!L.length) return;
   const items = L.map((l) => ({ id: l.id, props: l.props.map((p) => ({ uuid: p.uuid, space: p.space, montant: p.montant })) }));
   // une seule ligne cochée = pointage individuel : pas de fenêtre de confirmation (elle reste pour une liste)
-  if (L.length === 1) { envoyer(items); return; }
+  if (L.length === 1) { const etat = S; envoyer(items).then(() => proposerEmail(items[0].id, etat)); return; }
   const nbp = L.reduce((x, l) => x + l.props.length, 0);
   confirmBox('Enregistrer dans Archie ?',
     `<div class="kv"><span>Virements</span><b>${L.length}</b><span>Paiements à créer</span><b>${nbp}</b><span>Montant total</span><b>${eur(L.reduce((x, l) => x + l.credit, 0))}</b><span>Date du paiement</span><b>date de valeur bancaire</b><span>Mode</span><b>Virement bancaire</b><span>Email au client</span><b>Non</b><span>Validé par</span><b>${esc(NOM)}</b></div>
@@ -1096,7 +1096,9 @@ async function envoyer(items) {
   if (avances && S === etat) { try { await chargerAvances(); } catch { /* affichée au prochain chargement */ } }
   if (S === etat) { render(); boutons(); }
   const ko = items.filter((i) => etat.actions[i.id]?.resultat !== 'ok').length;
-  toast((ko ? `Envoi terminé : ${ko} ligne(s) en échec` : 'Envoi terminé') + (avances ? ` · ${avances} avance(s) client enregistrée(s)` : ''));
+  const aDire = S === etat && items.length > 1 ? items.filter((i) => { const l = etat.lines.find((x) => x.id === i.id); return l && raisonsEmail(l).length; }).length : 0;
+  toast((ko ? `Envoi terminé : ${ko} ligne(s) en échec` : 'Envoi terminé') + (avances ? ` · ${avances} avance(s) client enregistrée(s)` : '')
+    + (aDire ? ` · ${aDire} client(s) à prévenir : filtre dans « Déjà pointé »` : ''));
 }
 
 /* ---- À vérifier */
@@ -1123,7 +1125,7 @@ function verifView() {
         <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div><div class="expl">${badgeAppris(l)}${esc(l.detail)}${esc(petitEcart(l))}</div><div class="sub">${esc(l.banque)}</div>${isErr(l) ? `<div class="errmsg">${esc(act(l).message)}</div>` : ''}${isOk(l) && act(l).avance ? `<div class="expl">Avance de ${eur(act(l).avance.montant)} enregistrée${act(l).avertissement ? ' — ' + esc(act(l).avertissement) : ''}</div>` : ''}${etatEmail(l.id)}</td>
         <td class="propcell">${proposition(l)}${noteEcart(l)}</td>
         <td class="num">${isOk(l) ? `<span class="done"><i></i>Pointé</span>` : isBusy(l) ? '<span class="spin"></span>' : `<div class="acts"><button class="btn sm danger" onclick="A.refuserBox(['${l.id}'],'cette ligne')" ${S.sending ? 'disabled' : ''}>Refuser</button><button class="btn sm primary" onclick="A.validerUne('${l.id}')" ${propsFor(l).length && !ecritureImpossible() ? '' : 'disabled'}>Valider</button></div>`}
-          <div class="acts" style="margin-top:6px"><button class="btn sm" onclick="A.emailVirement('${l.id}')">✉ ${aEnvoye(l.id) ? 'Renvoyer un email' : 'Email au client'}</button></div>
+          ${isOk(l) ? boutonEmail(l) : `<div class="acts" style="margin-top:6px"><button class="btn sm" onclick="A.emailVirement('${l.id}')">✉ ${aEnvoye(l.id) ? 'Renvoyer un email' : 'Email au client'}</button></div>`}
           ${isOk(l) || isBusy(l) ? '' : `<div class="acts" style="margin-top:6px"><button class="btn sm" onclick="A.avanceBox('${l.id}')" ${ecritureImpossible() ? 'disabled' : ''} title="Garder ce virement (ou la part en trop) au crédit du client, à imputer sur sa facture suivante">Mettre en avance</button></div>`}</td></tr>`;
     }
     h += `</tbody></table>`;
@@ -1226,7 +1228,7 @@ async function chargerEmails() {
       .select('id,cree_le,envoye_le,type,motif,op_id,avance_id,client,factures,montant,date_virement,destinataires,copie,objet,statut,erreur,par_email').order('id'));
     if (S !== etat) return;
     S.emails = rows;
-    if (S.status === 'ready' && (TAB === 'emails' || TAB === 'verif')) renduSansCouperLaSaisie();
+    if (S.status === 'ready' && ['emails', 'verif', 'pret', 'deja'].includes(TAB)) renduSansCouperLaSaisie();
   } catch (e) { console.warn('Emails non chargés :', e.message); }
 }
 const quandFr = (iso) => { const d = new Date(iso); return `${d.toLocaleDateString('fr-FR')} à ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`; };
@@ -1335,7 +1337,8 @@ function modelesEmail(l, b) {
   else if (fx.length === 1) K.push(`Il concerne la facture ${fx[0].ref}, dont le montant dû est de ${du(fx[0]) != null ? eur(du(fx[0])) : '[montant dû]'} : il reste donc ${resteTxt} à régler.`);
   else if (fx.length > 1) K.push(`Il concerne les factures suivantes :\n${listeDu}\nsoit ${totalDu != null ? eur(totalDu) : '[montant dû]'} au total : il reste donc ${resteTxt} à régler.`);
   else K.push(`Il ne couvre cependant pas la totalité du montant dû : il reste ${resteTxt} à régler sur la facture [numéro de facture].`);
-  K.push(`Merci d'effectuer ce complément de virement en indiquant le numéro de facture (${refK}) dans le libellé : cela nous permettra de l'associer immédiatement à votre règlement. Vous trouverez nos coordonnées bancaires en pièce jointe.`);
+  K.push(`Merci d'effectuer ce complément de virement en indiquant le numéro de facture (${refK}) dans le libellé : cela nous permettra de l'associer immédiatement à votre règlement.${surAncienCompte(l) ? '' : ' Vous trouverez nos coordonnées bancaires en pièce jointe.'}`);
+  if (surAncienCompte(l)) K.push("Par ailleurs, ce virement a été effectué sur notre ancien compte bancaire. Nos coordonnées bancaires ont changé : merci d'utiliser désormais le RIB joint (Themis Banque) pour tous vos virements.");
   K.push(`À l'avenir, merci d'indiquer systématiquement le numéro de chaque facture réglée dans le libellé de vos virements.`);
 
   // trop-perçu
@@ -1347,14 +1350,21 @@ function modelesEmail(l, b) {
   T.push(`Le montant reçu dépasse de ${surplusTxt} le montant dû : cette somme est conservée à votre crédit et sera déduite de votre prochaine facture, sauf demande contraire de votre part.`);
   T.push(reference);
 
+  // numéro de facture absent du libellé (demande de Charles, 23/12/2026) : le libellé lui-même n'est jamais cité
+  const N = [`${recu}${aff.length === 1 ? ` Il a bien été pris en compte et affecté à la facture ${aff[0].ref}.` : aff.length > 1 ? ` Il a bien été pris en compte et affecté aux factures ${aff.map((x) => x.ref).join(', ')}.` : ''}`];
+  N.push(`Nous n'avons cependant pas trouvé ${aff.length > 1 ? 'les numéros de ces factures' : 'le numéro de cette facture'} dans le libellé de votre virement. Sans cette référence, vos règlements sont plus longs à identifier et vos factures peuvent apparaître à tort comme impayées.`);
+  N.push(`Merci d'indiquer systématiquement à l'avenir le numéro de chaque facture réglée dans le libellé de vos virements${fx[0] ? ` (par exemple : ${fx[0].ref})` : ''}.`);
+
   const M = [
-    { id: 'motif', libelle: `Selon le motif (${l.probleme})`, objet: b.objet, texte: b.texte, motif: l.probleme, factures: b.refs, pdf: /insuffisant/i.test(l.probleme || '') },
+    ...(l.probleme ? [{ id: 'motif', libelle: `Selon le motif (${l.probleme})`, objet: b.objet, texte: b.texte, motif: l.probleme, factures: b.refs, pdf: /insuffisant/i.test(l.probleme || '') }] : []),
     { id: 'confirmation', libelle: 'Virement non identifié : demander le libellé et une capture', motif: 'Demande d’identification du virement', factures: fx.map((x) => x.ref),
       objet: fx.length === 1 ? `Votre règlement de la facture ${fx[0].ref} : merci de nous aider à l'identifier` : `Votre virement de ${eur(l.credit)} : merci de nous aider à l'identifier`, texte: texte(C) },
     { id: 'complement', libelle: 'Complément de virement requis', motif: 'Complément de virement demandé', factures: fx.map((x) => x.ref), rib: true, pdf: true,
       objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} : complément${reste > 0 ? ` de ${eur(reste)}` : ''} à régler`, texte: texte(K) },
     { id: 'trop', libelle: 'Trop-perçu', motif: 'Trop-perçu signalé', factures: fx.map((x) => x.ref),
       objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} : trop-perçu${surplus > 0 ? ` de ${eur(surplus)}` : ''}`, texte: texte(T) },
+    ...(aff.length ? [{ id: 'reference', libelle: 'Numéro de facture à indiquer dans le libellé', motif: 'Numéro de facture absent du libellé', factures: fx.map((x) => x.ref),
+      objet: `Votre virement du ${dfr(l.date)} de ${eur(l.credit)} // numéro de facture à indiquer`, texte: texte(N) }] : []),
   ];
   if (surAncienCompte(l)) M.push(modeleAncienCompte(l));
   return M;
@@ -1369,12 +1379,59 @@ function refsLigne(l) {
   const { aff, citees } = facturesDeLigne(l);
   return [...new Set((aff.length ? aff : citees).map((x) => x.ref).filter(Boolean))];
 }
+/** Client de la ligne (factures pointées, proposées ou citées), et email déjà envoyé à ce client depuis ce virement. */
+const clientDeLigne = (l) => { const { aff, citees } = facturesDeLigne(l); const x = [...aff, ...citees].find((y) => y.client || y.inv?.client); return x?.client || x?.inv?.client || (l.props || [])[0]?.client || ''; };
+function prevenuDepuis(l, test) {
+  const nom = (s) => String(s || '').trim().toUpperCase(), c = nom(clientDeLigne(l));
+  return Boolean(c) && (S.emails || []).some((e) => e.statut === 'ok' && nom(e.client) === c && jourDe(e.envoye_le || e.cree_le) >= l.date && test(e));
+}
+const jourDe = (q) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(q));
+/**
+ * Aucun numéro de facture dans le libellé d'un virement pointé. Dans le doute, on considère que le numéro y est : référence
+ * coupée par la banque (« FAC-2026-0 »), numéro court (« 1148 »), remise de chèque.
+ */
+function numeroAbsent(l) {
+  const refs = isOk(l) ? refsLigne(l) : [];
+  const libelle = l.texte || '';
+  if (!refs.length || /CHQ|CH[EÈ]QUE/i.test(libelle)) return false;
+  if (E.refs(libelle).length || /F(?:AC|A\s*0?\d)[\s\-_/.:]*20\d/i.test(libelle)) return false;
+  return !refs.some((r) => new RegExp(`(?<!\\d)0*${Number(r.split('-').pop())}(?!\\d)`).test(libelle));
+}
+/**
+ * Quand écrire au client après un pointage (demande de Charles, 23/12/2026) : seulement si quelque chose dessert The Bureau
+ * (montant insuffisant, virement sur un ancien compte, numéro de facture absent du libellé). Un client qui a payé
+ * correctement ne reçoit rien : ni fenêtre, ni bouton. Un client déjà prévenu depuis ce virement ne l'est pas deux fois.
+ * La première raison donne le modèle d'email ouvert ; les modèles se complètent (le complément rappelle le RIB et le numéro).
+ */
+function raisonsEmail(l) {
+  if (!(isOk(l) || l.tab === 'deja')) return [];
+  // déjà un email pour cette ligne : le montant et le numéro ont été abordés ; l'ancien compte, seulement si l'email en parlait
+  const R = [], ecrit = aEnvoye(l.id);
+  if (!ecrit && isOk(l) && resteAReclamer(l)) R.push({ modele: 'complement', texte: 'montant insuffisant' });
+  if (aPrevenir(l) && !prevenuAncien(l)) R.push({ modele: 'ancien', texte: 'ancien compte bancaire' });
+  if (!ecrit && numeroAbsent(l) && !prevenuDepuis(l, (e) => e.type === 'virement')) R.push({ modele: 'reference', texte: 'n° de facture absent du libellé' });
+  return R;
+}
+const motifsEmail = (l) => raisonsEmail(l).map((x) => x.texte).join(' · ');
+/** Bouton « Email au client » d'une ligne pointée, avec la raison ; rien du tout si le client a payé correctement. */
+function boutonEmail(l) {
+  const m = motifsEmail(l), deja = aEnvoye(l.id);
+  if (!m && !deja) return '';
+  return `<div class="acts" style="margin-top:6px"><button class="btn sm" onclick="A.emailVirement('${l.id}')">✉ ${deja ? 'Renvoyer un email' : 'Email au client'}</button></div>${m ? `<div class="sub" style="margin-top:3px">${esc(m)}</div>` : ''}`;
+}
+/** Après le pointage d'UNE ligne : la fenêtre d'email s'ouvre, prête à relire, seulement s'il y a un problème à signaler. */
+function proposerEmail(id, etat) {
+  const l = etat.lines.find((x) => x.id === id);
+  if (S === etat && l && isOk(l) && !$('#mbg').classList.contains('show') && raisonsEmail(l).length) emailVirement(id);
+}
 /** Client déjà prévenu de ses virements sur l'ancien compte : email envoyé pour la ligne, ou email « ancien compte »
- *  groupé (plusieurs virements du même client) qui cite une de ses factures. */
+ *  groupé (plusieurs virements du même client) qui cite une de ses factures, ou envoyé à ce client depuis ce virement. */
 function prevenuAncien(l) {
-  if (aEnvoye(l.id)) return true;
-  const refs = refsLigne(l); if (!refs.length) return false;
-  return (S.emails || []).some((e) => e.statut === 'ok' && e.motif === 'Virement sur un ancien compte' && (e.factures || []).some((f) => refs.includes(f)));
+  const ancien = (e) => e.motif === 'Virement sur un ancien compte', refs = refsLigne(l);
+  // un autre email pour cette ligne (« Facture à confirmer »…) ne parle pas du RIB : seuls comptent l'email « ancien compte »
+  // et le complément, qui signale l'ancien compte et joint le RIB
+  if ((S.emails || []).some((e) => e.statut === 'ok' && e.op_id === l.id && (ancien(e) || e.motif === 'Complément de virement demandé'))) return true;
+  return (S.emails || []).some((e) => e.statut === 'ok' && ancien(e) && (e.factures || []).some((f) => refs.includes(f))) || prevenuDepuis(l, ancien);
 }
 /** Virement reçu sur un ancien compte : confirmation + nouveau RIB. autres = autres virements du même client, réunis dans le même email. */
 function modeleAncienCompte(l, autres = []) {
@@ -1439,13 +1496,14 @@ function emailVirement(id, avec = []) {
   const client = b.aff[0]?.client || invs[0]?.client || (l.props || [])[0]?.client || '';
   // ligne déjà pointée avant cette passe : seul le message « ancien compte » a un sens (pas de motif « À vérifier »)
   const modeles = autres.length ? [modeleAncienCompte(l, autres)] : l.tab === 'deja' ? [modeleAncienCompte(l)] : modelesEmail(l, b);
-  const defaut = autres.length ? 'ancien' : resteAReclamer(l) ? 'complement' : l.tab === 'deja' || aPrevenir(l) ? 'ancien' : null;
+  const signaler = motifsEmail(l);
+  const defaut = autres.length ? 'ancien' : raisonsEmail(l)[0]?.modele ?? (resteAReclamer(l) ? 'complement' : l.tab === 'deja' || aPrevenir(l) ? 'ancien' : null);
   emailBox({
     cle: l.id, type: 'virement', op_id: l.id, motif: l.probleme || 'Virement sur un ancien compte', client, group_uuid: invs[0]?.group_uuid || null,
     factures: b.refs, montant: l.credit, date_virement: l.date, destinataires: [...new Set(invs.flatMap((i) => i.contacts || []))], aChercher,
     objet: modeles[0].objet, texte: modeles[0].texte,
     modeles, modeleDefaut: defaut, ligne: l.id, pdfs: () => facturesAJoindre(S.lines.find((x) => x.id === id) || l),
-    resume: `<span>Virement</span><b>${eur(l.credit)} du ${dfr(l.date)}</b><span>Compte</span><b>${esc(l.banque || '')}${surAncienCompte(l) ? ' (ancien compte)' : ''}</b><span>Motif</span><b>${esc(l.probleme || 'Déjà pointé')}${isOk(l) ? ' · pointé' : ''}</b>${client ? `<span>Client</span><b>${esc(client)}</b>` : ''}`,
+    resume: `<span>Virement</span><b>${eur(l.credit)} du ${dfr(l.date)}</b><span>Compte</span><b>${esc(l.banque || '')}${surAncienCompte(l) ? ' (ancien compte)' : ''}</b><span>Motif</span><b>${esc(signaler || l.probleme || 'Déjà pointé')}${isOk(l) ? ' · pointé' : ''}</b>${client ? `<span>Client</span><b>${esc(client)}</b>` : ''}`,
   });
 }
 
@@ -1739,8 +1797,9 @@ async function validerUne(id) {
   if (!P.length) return;
   const etat = S;
   await envoyer([{ id, props: P.map((p) => ({ uuid: p.uuid, space: p.space, montant: p.montant })) }]);
-  // il manque de l'argent sur une facture : la fenêtre du complément s'ouvre, prête à envoyer (demande de Charles, 10/12/2026)
-  if (S === etat && isOk(l) && !aEnvoye(l.id) && !$('#mbg').classList.contains('show') && resteAReclamer(l)) emailVirement(id);
+  // problème à signaler (montant insuffisant, ancien compte, n° de facture absent) : la fenêtre d'email s'ouvre, prête à relire ;
+  // le client a payé correctement : rien (demandes de Charles, 10/12 et 23/12/2026)
+  proposerEmail(id, etat);
 }
 /** Ce qu'il adviendra de la différence entre le virement et le montant proposé (affiché sous la proposition). */
 function noteEcart(l) {
@@ -1775,20 +1834,23 @@ function coteView() {
 }
 
 /* ---- Déjà pointé */
-/** Filtres de « Déjà pointé » : virements reçus sur un ancien compte depuis le nouveau RIB (pointés avant ou pendant cette passe). */
-const FILT_ANCIEN = 'Reçus sur un ancien compte', FILT_ANCIEN_SANS = 'Ancien compte, client pas encore prévenu';
+/** Filtres de « Déjà pointé » : virements reçus sur un ancien compte depuis le nouveau RIB (pointés avant ou pendant cette
+ *  passe), et virements pointés dont le client reste à prévenir (montant insuffisant, ancien compte, n° de facture absent). */
+const FILT_ANCIEN = 'Reçus sur un ancien compte', FILT_PREVENIR = 'Client à prévenir';
+const lignesAPrevenir = () => S.lines.filter((l) => (isOk(l) || aPrevenir(l)) && raisonsEmail(l).length);
 const lignesAncienCompte = () => S.lines.filter(aPrevenir);
 function dejaView() {
   let L;
-  if (FILT.deja === FILT_ANCIEN || FILT.deja === FILT_ANCIEN_SANS) {
-    L = lignesAncienCompte().filter(match).filter((l) => FILT.deja === FILT_ANCIEN || !prevenuAncien(l));
+  if (FILT.deja === FILT_ANCIEN || FILT.deja === FILT_PREVENIR) {
+    L = (FILT.deja === FILT_ANCIEN ? lignesAncienCompte() : lignesAPrevenir()).filter(match);
   } else L = inTab('deja').filter(match);
   L = L.filter(lignePeriode);
   // les virements pointés seulement en partie d'abord (repérés aussi après réouverture, grâce au texte enregistré)
   const partiel = (l) => (l.partiel || (l.detail || '').includes('ATTENTION :') ? 1 : 0);
   L.sort((a, b) => partiel(b) - partiel(a) || a.date.localeCompare(b.date));
   let h = '';
-  if (FILT.deja) {
+  if (FILT.deja === FILT_PREVENIR) h += '<div class="ctl">Virements pointés avec un problème à signaler au client : montant insuffisant, ancien compte bancaire ou numéro de facture absent du libellé. Un client qui a payé correctement n\'apparaît pas ici.</div>';
+  if (FILT.deja === FILT_ANCIEN) {
     const T = lignesAncienCompte(), sans = T.filter((l) => !prevenuAncien(l)).length;
     h += `<div class="ctl">Virements pointés reçus depuis le ${dfr(DEBUT_NOUVEAU_RIB)} sur un ancien compte (Banque Populaire, Banque Postale, HSBC) : ${T.length} · ${eur(T.reduce((x, l) => x + l.credit, 0))} · ${sans} client(s) pas encore prévenu(s). « Email au client » confirme le virement et joint le nouveau RIB Themis pour les prochains.</div>`;
   }
@@ -1800,7 +1862,7 @@ function dejaView() {
     const sur = isOk(l) ? (act(l).paiements || []).map((p) => `${p.ref} · ${eur(Number(p.montant))}`).join(' ; ') : l.detail;
     h += `<tr><td><span class="badge ${outil ? 'b-outil' : 'b-archiem'}">${esc(l.origine || "Pointé par l'outil")}</span>${partiel(l) ? '<div style="margin-top:4px"><span class="badge b-refus">Partiel</span></div>' : ''}</td><td class="date">${dfr(l.date)}</td><td class="num strong">${eur(l.credit)}</td>
       <td><div class="lib" title="${esc(l.texte)}">${esc(l.texte)}</div><div class="sub">${esc(l.banque)}${surAncienCompte(l) ? ' · ancien compte' : ''}</div>${etatEmail(l.id) || (surAncienCompte(l) && prevenuAncien(l) ? '<div class="mail ok">✉ Client prévenu par un email regroupant plusieurs virements</div>' : '')}</td><td class="prop">${esc(sur)}</td>
-      <td class="num">${aPrevenir(l) ? `<div class="acts" style="margin-bottom:6px"><button class="btn sm" onclick="A.emailVirement('${l.id}')" title="Confirmer le virement au client et lui envoyer le nouveau RIB Themis">✉ ${aEnvoye(l.id) ? 'Renvoyer un email' : 'Email au client'}</button></div>` : ''}${l.tab === 'deja' ? `<button class="link" onclick="A.annulerBox('${l.id}')" title="L'annulation d'un paiement se fait uniquement dans Archie">Comment annuler dans Archie ?</button>` : ''}</td></tr>`;
+      <td class="num">${boutonEmail(l)}${l.tab === 'deja' ? `<button class="link" onclick="A.annulerBox('${l.id}')" title="L'annulation d'un paiement se fait uniquement dans Archie">Comment annuler dans Archie ?</button>` : ''}</td></tr>`;
   }
   return h + `</tbody></table>`;
 }
@@ -1819,7 +1881,7 @@ function chips() {
   if (TAB === 'deja') {
     key = 'deja';
     const T = lignesAncienCompte();
-    opts = [[FILT_ANCIEN, T.length], [FILT_ANCIEN_SANS, T.filter((l) => !prevenuAncien(l)).length]];
+    opts = [[FILT_PREVENIR, lignesAPrevenir().length], [FILT_ANCIEN, T.length]];
   }
   if (!key) { c.innerHTML = ''; return; }
   // menu déroulant (demande de Charles, 22/12/2026 : la rangée de boutons était illisible) ; un filtre choisi qui n'a plus de

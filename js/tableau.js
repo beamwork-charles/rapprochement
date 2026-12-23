@@ -5,8 +5,8 @@
 // Toutes les données passent par la fonction « tableau » ; aucune clé ni donnée dans cette page.
 
 import { calculer, BATIMENTS, CATEGORIES, HORIZON_JOURS, REGLE_OCC, revalorisations, ajouterMois, ajouterJours, PREAVIS_JOURS, codes } from './occupation.js?v=20261214-1';
-import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261223-1';
-import { installerRelances } from './relance-ui.js?v=20261223-1';
+import { relanceProposee, libModele, libNiveau, MOTIF_PARTI, derniereRelanceHtml } from './relances.js?v=20261223-3';
+import { installerRelances } from './relance-ui.js?v=20261223-3';
 import { calculerCA, REGLE_CA, DEBUT_LECTURE, LECTURE_CA, NATURES, NATURES_ABO, NATURES_ADD, total as totalCA, moisSuivant } from './ca.js?v=20261214-10';
 
 const C = window.CONFIG || {};
@@ -81,6 +81,8 @@ const RELAIS = {
   },
   exclure: (g, client, motif) => relai('rel_exclure', { group_uuid: g, client, motif }),
   reintegrer: (g) => relai('rel_reintegrer', { group_uuid: g }),
+  noter: (champs) => relai('rel_noter', champs),
+  retirer: (id) => relai('rel_retirer', { id }),
 };
 let VISIBLES = new Set(); // clients affichés (pour « tout cocher »)
 let OCCUPE = false; // un email part : la fenêtre ne se ferme pas
@@ -419,7 +421,7 @@ function vueRecouvrement() {
     <div class="tablewrap"><table class="rec"><thead><tr><th class="c-sel"><input type="checkbox" class="cb" id="rel-tout" onchange="A.selTout(this.checked)" title="Cocher les clients affichés à relancer aujourd'hui (avec un contact, impayé non couvert par un avoir)"></th><th>Client</th><th>Factures en retard</th><th class="num">Reste dû</th><th class="num">Retard max</th><th>Dernière relance</th><th>Relance proposée</th><th class="num">Action</th></tr></thead><tbody id="corps"></tbody></table></div>
     ${(() => { if (!DATE_DU && !DATE_AU) return ''; const n = R.clients.reduce((s, c) => s + c.factures.filter((f) => !f.date).length, 0);
       return n ? `<p class="note">${n} facture${n > 1 ? 's' : ''} sans date de facture enregistrée, donc hors période : cliquez « Actualiser » pour relire les dates dans Archie.</p>` : ''; })()}
-    <p class="note">La relance proposée suit les relances envoyées par l'outil ; les rappels automatiques d'Archie sont indiqués à part.</p>
+    <p class="note">La relance proposée suit les relances envoyées par l'outil et celles notées à la main (téléphone, vive voix) ; les rappels automatiques d'Archie sont indiqués à part.</p>
     <div style="height:60px"></div>`;
   return h;
 }
@@ -452,7 +454,7 @@ function avoirRec(c) {
   return `<div class="avoir">Avoir disponible : <b>${eur(c.total_avoirs)}</b> · ${portee}${c.avoirs.map((a) =>
     `<div class="sub">${esc(a.ref || 'sans numéro')}${a.date ? ` du ${dfr(a.date)}` : ''} · ${esc(a.site || '')} · ${eur(a.reste)}</div>`).join('')}</div>`;
 }
-/** Dernière relance : même affichage que l'outil de Patrick (niveau, jour, heure, qui l'a envoyée, rappels Archie). */
+/** Dernière relance : même affichage que l'outil de Patrick (date, niveau, moyen, auteur, commentaire, rappels Archie). */
 const derniereRec = (c, R) => derniereRelanceHtml(c, R.aujourdhui);
 /** Relance proposée : la même que l'outil de Patrick ; aucune pour un client exclu ou parti. */
 function proposeeRec(c, R) {
@@ -465,14 +467,15 @@ function proposeeRec(c, R) {
 function ligne(c, R) {
   // même ligne que l'écran Relances de l'outil de Patrick (demande de Charles, 04/12/2026) : une facture par ligne,
   // retard en clair, boutons Relancer / Historique / Exclure dans la colonne Action
-  const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span>${f.date ? ` du ${dfr(f.date)}` : ''} · ${esc(f.site)} · éch. ${dfr(f.echeance)} · ${eur(f.reste)}</div>`).join('')
+  const facs = c.factures.slice(0, 6).map((f) => `<div><span class="ref">${esc(f.ref)}</span>${f.date ? ` du ${dfr(f.date)}` : ''} · ${esc(f.site)} · <span class="insec">éch. ${dfr(f.echeance)} · ${eur(f.reste)}</span></div>`).join('')
     + (c.factures.length > 6 ? `<div class="sub">+ ${c.factures.length - 6} autre(s)</div>` : '');
   const etiquettes = (c.particulier ? '<span class="tag">Particulier : pas de frais de 40 €</span>' : '')
     + (c.parti ? `<span class="tag gris">${esc(MOTIF_PARTI)} : non relancé</span>` : '')
     + (c.exclu ? `<span class="tag gris">Exclu${c.exclu.motif ? ' : ' + esc(c.exclu.motif) : ''}</span>` : '');
   const g = c.group_uuid;
-  const actions = !g ? '' : (!c.exclu && !c.parti ? `<button class="btn sm primary" onclick="A.relanceBox('${g}')">Relancer</button> ` : '')
-    + `<button class="btn sm" onclick="A.historiqueBox('${g}')">Historique</button> `
+  const actions = !g ? '' : (!c.exclu && !c.parti ? `<button class="btn sm primary" onclick="A.relanceBox('${g}')">Relancer</button>` : '')
+    + `<button class="btn sm" onclick="A.noterBox('${g}')" title="Relance faite par téléphone ou de vive voix">Noter une relance</button>`
+    + `<button class="btn sm" onclick="A.historiqueBox('${g}')">Historique</button>`
     + (c.exclu ? `<button class="btn sm" onclick="A.reintegrer('${g}')">Réintégrer</button>` : `<button class="btn sm danger" onclick="A.exclureBox('${g}')">Exclure</button>`);
   return `<tr class="${c.exclu || c.parti ? 'eteint' : ''}">
     <td class="c-sel">${RU.caseRel(c)}</td>
@@ -483,7 +486,7 @@ function ligne(c, R) {
     <td class="num c-retard">${c.retard_max} j</td>
     <td class="c-rel">${derniereRec(c, R)}</td>
     <td class="c-prop">${proposeeRec(c, R)}</td>
-    <td class="num c-act">${actions}</td>
+    <td class="num c-act"><div class="boutons">${actions}</div></td>
   </tr>`;
 }
 
@@ -501,15 +504,22 @@ const FILTRES = {
   PLAN_STATUT: [(v) => (PLAN_STATUT = v), () => surlignerPlan()],
   CA_PER: [(v) => (CA_PER = v), () => rendu()], CA_MOIS: [(v) => (CA_MOIS = v), () => lignesClientsCA()],
 };
+/** Rafraîchit sans bouger de place : si la liste filtrée est plus courte (ou vide), la page garde assez de hauteur pour ne pas remonter. */
+function surPlace(rafraichir) {
+  const y = window.scrollY;
+  document.body.style.minHeight = y ? `${y + window.innerHeight}px` : '';
+  rafraichir();
+  window.scrollTo(0, y);
+}
 document.addEventListener('change', (e) => {
   const s = e.target.closest('select[data-f]'); if (!s || !FILTRES[s.dataset.f]) return;
   const [poser, rafraichir] = FILTRES[s.dataset.f];
-  poser(s.value); s.classList.toggle('actif', s.selectedIndex > 0); rafraichir();
+  poser(s.value); s.classList.toggle('actif', s.selectedIndex > 0); surPlace(rafraichir);
 });
 document.addEventListener('click', (e) => {
   const t = e.target.closest('#b-ca-actualiser, #b-ca-tout, #b-ca-export, #b-actualiser, #b-occ-actualiser, [data-fiche], [data-pbat], [data-pz], #b-fermer-detail, [data-niv]');
   if (!t) return;
-  if (t.dataset.niv) { NIV_F = NIV_F === t.dataset.niv ? 'tous' : t.dataset.niv; rendu(); return; }
+  if (t.dataset.niv) { NIV_F = NIV_F === t.dataset.niv ? 'tous' : t.dataset.niv; surPlace(rendu); return; }
   if (t.dataset.pbat) { PLAN_BAT = t.dataset.pbat; PLAN_CHOIX = null; if (BAT !== 'tous') { BAT = PLAN_BAT; try { localStorage.setItem('tb_bat', BAT); } catch { /* stockage indisponible */ } } rendu(); return; }
   if (t.dataset.pz) { PLAN_CHOIX = PLAN_CHOIX === t.dataset.pz ? null : t.dataset.pz; afficherChoixPlan(); return; }
   if (t.id === 'b-fermer-detail') { PLAN_CHOIX = null; afficherChoixPlan(); return; }
@@ -530,7 +540,7 @@ document.addEventListener('toggle', (e) => {
 }, true);
 window.addEventListener('hashchange', () => {
   const h = location.hash.slice(1);
-  if (ONGLETS.some((o) => o.id === h)) { ONGLET = h; window.scrollTo(0, 0); rendu(); if (h === 'ca') caSiPerime(); }
+  if (ONGLETS.some((o) => o.id === h)) { ONGLET = h; document.body.style.minHeight = ''; window.scrollTo(0, 0); rendu(); if (h === 'ca') caSiPerime(); }
 });
 $('#b-out').addEventListener('click', async () => {
   try { await appel('sortir'); } catch { /* jeton déjà invalide */ }

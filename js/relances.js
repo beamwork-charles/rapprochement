@@ -11,6 +11,8 @@ export const RESTE_MINIMUM = 5;
 /** Société qui facture : le 42 rue ND des Victoires est une société distincte des trois autres bâtiments. */
 export const societeDe = (space) => (space === '42-rue-notre-dame-des-victoires' ? '42' : 'the-bureau');
 export const DECALAGE = { 1: 0, 2: 7, 3: 10, 4: 14 }; // jours calendaires après l'échéance
+/** Relances notées à la main (demande de Charles, 23/12/2026) : elles comptent comme une relance envoyée. */
+export const MOYENS = { telephone: 'par téléphone', oral: 'de vive voix' };
 export const LIBELLE_NIVEAU = { 1: 'Rappel courtois', 2: 'Relance simple', 3: 'Relance ferme', 4: 'Avertissement frais 40 €', 5: 'Opérationnels (ultime relance)' };
 
 const dn = (iso) => Date.UTC(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10)) / 86400000;
@@ -65,7 +67,7 @@ const dateLongue = (d) => new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', we
  * Variables d'un email de relance pour un client.
  * @param client      entrée de calendrier().clients
  * @param dateEnvoi   date d'envoi (AAAA-MM-JJ) ; le délai du niveau 4 court sur 3 jours ouvrés
- * @param historique  [{ niveau, date }] relances déjà envoyées
+ * @param historique  [{ niveau, date, mode? }] relances déjà faites (le commentaire d'une relance orale n'y figure jamais)
  * @param trame       corps du modèle « ultime »
  * @param rib         phrase annonçant le nouveau RIB joint (parametres.relances_rib.mention), '' s'il n'y a pas de RIB à joindre
  */
@@ -75,7 +77,7 @@ export function variablesRelance(client, dateEnvoi, historique = [], trame = '',
     factures: client.factures.map((f) => `• ${f.ref} · ${f.site} · échéance ${dateTexte(f.echeance)} · reste dû ${eurTexte(f.reste)}`).join('\n'),
     total: eurTexte(client.total),
     date_limite: dateLongue(ajouterOuvres(dateEnvoi, 3)),
-    historique: historique.length ? historique.map((h) => `• Niveau ${h.niveau} envoyé le ${dateTexte(h.date)}`).join('\n') : '• aucune relance enregistrée',
+    historique: historique.length ? historique.map((h) => `• Niveau ${h.niveau} ${MOYENS[h.mode] || 'envoyé'} le ${dateTexte(h.date)}`).join('\n') : '• aucune relance enregistrée',
     trame,
     signature: SIGNATURE,
     rib,
@@ -195,7 +197,7 @@ export const dateNiveau5 = (echeance) => ajouterOuvres(ajouterJours(echeance, DE
  * le niveau suit la facture en retard la plus ancienne et chaque email regroupe toutes ses factures en retard.
  * @param factures   factures Archie (ref, uuid, space, site, client, group_uuid, state, reste, echeance, type,
  *                   et pour le suivi : manager, manager_email, contacts, rappels_archie)
- * @param envoyees   relances déjà faites : [{ group_uuid, niveau, date, factures: [uuid], quand?, par? }]
+ * @param envoyees   relances déjà faites : [{ group_uuid, niveau, date, factures: [uuid], quand?, par?, mode?, commentaire? }]
  *                   (quand : horodatage ISO, par : adresse de la personne qui a relancé ; pour « Dernière relance »)
  * @param exclus     { group_uuid: { motif } } (liste « ne pas relancer »)
  * @param avoirs     avoirs Archie encore disponibles : [{ uuid, ref, space, site, group_uuid, client, reste, date, origine }]
@@ -212,7 +214,10 @@ export function calendrier(factures, envoyees, exclus, maintenant = new Date(), 
   const histo = new Map(); // uuid facture -> { niveau, date }
   for (const r of envoyees) for (const u of r.factures || []) {
     const h = histo.get(u);
-    if (!h || r.niveau > h.niveau) histo.set(u, { niveau: r.niveau, date: r.date });
+    // niveau le plus haut atteint, et date de la DERNIÈRE relance quel que soit son niveau : un appel au même niveau
+    // qu'un email repousse bien la relance suivante
+    if (!h) histo.set(u, { niveau: r.niveau, date: r.date });
+    else { h.niveau = Math.max(h.niveau, r.niveau); if (r.date > h.date) h.date = r.date; }
   }
   const hors = { factures: 0, total: 0, sansEcheance: 0, totalSansEcheance: 0 };
   const lignes = [];
@@ -282,7 +287,7 @@ export function calendrier(factures, envoyees, exclus, maintenant = new Date(), 
       if (!(r.factures || []).some((u) => uuids.has(u)) && !(c.group_uuid && r.group_uuid === c.group_uuid)) continue;
       if ((r.factures || []).some((u) => uuids.has(u))) jours.add(r.date);
       const q = r.quand || r.date;
-      if (!c.derniere || q > c.derniere.quand) c.derniere = { quand: q, date: r.date, niveau: r.niveau, par: r.par || null };
+      if (!c.derniere || q > c.derniere.quand) c.derniere = { quand: q, date: r.date, niveau: r.niveau, par: r.par || null, mode: MOYENS[r.mode] ? r.mode : null, commentaire: r.commentaire || null };
     }
     c.relances = [...jours].sort();
     c.exclu = c.group_uuid ? exclus[c.group_uuid] || null : null;
@@ -323,23 +328,28 @@ export const libAtteint = (c) => (c.niveau_atteint === 4 && c.particulier ? libM
 export const rappelsArchie = (c) => [...new Set(c.factures.flatMap((f) => f.rappels_archie || []))].sort();
 /** Prénom (et nom) tirés d'une adresse : jean-pierre.dupont@… → « Jean-Pierre Dupont », charles@… → « Charles ». */
 export function auteurDepuisEmail(email) {
-  return String(email || '').split('@')[0].split(/[._]+/).filter(Boolean)
+  return String(email || '').replace(/ \(tableau de bord\)$/, '').split('@')[0].split(/[._\s]+/).filter(Boolean)
     .map((m) => m.split('-').map((x) => x.charAt(0).toUpperCase() + x.slice(1).toLowerCase()).join('-')).join(' ').slice(0, 40);
 }
 const echapper = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 const jjmmaaaa = (d) => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : '');
 const heureParis = (q) => (/T/.test(String(q)) ? new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' }).format(new Date(q)) : '');
+/** Libellé d'un niveau pour ce client (un particulier n'a pas l'avertissement des frais de 40 € au niveau 4). */
+export const libNiveauClient = (c, n) => (n === 4 && c.particulier ? libModele('niveau4_particulier') : libNiveau(n));
+/** « par email à 14:34 », « par téléphone », « de vive voix » : une relance notée à la main n'a pas d'heure. */
+export const moyenRelance = (d) => MOYENS[d.mode] || `par email${heureParis(d.quand) ? ` à ${heureParis(d.quand)}` : ''}`;
 /**
- * Colonne « Dernière relance », identique dans l'outil de Patrick et le Recouvrement du tableau de bord : la dernière relance
- * de l'outil (niveau, jour, heure, qui l'a envoyée), bien visible si c'était aujourd'hui, puis les rappels automatiques d'Archie.
+ * Colonne « Dernière relance », identique dans l'outil de Patrick, le Recouvrement du tableau de bord et la relance groupée
+ * (demande de Charles, 23/12/2026) : la date en gras, le niveau, puis comment et par qui. Relance orale ou téléphonique :
+ * son commentaire en dessous. Les rappels automatiques d'Archie viennent à part.
  */
-export function derniereRelanceHtml(c, aujourdhui) {
-  const A = rappelsArchie(c);
+export function derniereRelanceHtml(c, aujourdhui, { rappels = true } = {}) {
+  const A = rappels ? rappelsArchie(c) : [];
   const archie = A.length ? `<div class="sub" title="Rappels automatiques envoyés par Archie">${A.length} rappel${A.length > 1 ? 's' : ''} Archie · dernier le ${jjmmaaaa(A[A.length - 1])}</div>` : '';
   const d = c.derniere;
-  if (!d) return `<span class="sub">aucune relance de l'outil</span>${archie}`;
-  const qui = d.par ? auteurDepuisEmail(d.par) : '', h = heureParis(d.quand);
-  const lib = c.niveau_atteint ? libAtteint(c) : libNiveau(d.niveau);
-  const auj = d.date === aujourdhui ? `<span class="relance-auj">Relancé aujourd'hui${qui ? ` par ${echapper(qui)}` : ''}</span>` : '';
-  return `${auj}<div>${echapper(lib)}</div><div class="sub">le ${jjmmaaaa(d.date)}${h ? ` à ${h}` : ''}${qui ? ` · par ${echapper(qui)}` : ''}</div>${archie}`;
+  if (!d) return `<span class="sub">aucune relance</span>${archie}`;
+  const qui = d.par ? auteurDepuisEmail(d.par) : '';
+  return `<div class="dr-date"><b>${jjmmaaaa(d.date)}</b>${d.date === aujourdhui ? ' <span class="relance-auj">aujourd\'hui</span>' : ''}</div>
+    <div class="dr-niv"><span class="dr-n n${d.niveau}" title="${echapper(libNiveauClient(c, d.niveau))}">Niveau ${d.niveau}</span>${c.niveau_atteint > d.niveau ? ` <span class="sub">niveau ${c.niveau_atteint} déjà atteint</span>` : ''}</div>
+    <div class="sub">${moyenRelance(d)}${qui ? ` · ${echapper(qui)}` : ''}</div>${d.commentaire ? `<div class="dr-com" title="${echapper(d.commentaire)}">« ${echapper(d.commentaire)} »</div>` : ''}${archie}`;
 }

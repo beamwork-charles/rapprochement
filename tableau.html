@@ -9,7 +9,7 @@
 <style>
 /* Tableau de bord The Bureau : une seule palette neutre ; la couleur ne porte que des statuts. */
 :root{
-  --ink:#111827; --ink2:#374151; --mute:#6B7280; --faint:#9CA3AF; --line:#E5E7EB; --line2:#F1F2F4; --bg:#FFFFFF; --soft:#F8F9FA;
+  --ink:#111827; --ink2:#374151; --mute:#6B7280; --faint:#9CA3AF; --line:#E5E7EB; --line2:#F1F2F4; --bg:#FFFFFF; --soft:#F8F9FA; --raye:#F4F5F7;
   --green:#15803D; --green-l:#E7F6EC; --red:#B42318; --red-l:#FDECEA; --orange:#B54708; --orange-l:#FEF3E2; --blue:#1D4ED8; --blue-l:#EAF0FE;
   --violet:#6D28D9; --violet-l:#F1EBFD;
   /* légende du classeur pour l'occupation */
@@ -114,7 +114,9 @@ details.pli > div{margin-top:12px}
 table{width:100%;border-collapse:collapse}
 th{text-align:left;font-size:12px;font-weight:600;color:var(--mute);padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
 td{padding:11px 10px;border-bottom:1px solid var(--line2);vertical-align:top}
-tbody tr:hover td{background:#FCFCFD}
+/* une ligne blanche, une ligne légèrement grisée (demande de Charles, 23/12/2026) ; la fiche dépliée d'un client ne compte pas */
+tbody tr:nth-child(even of :where(:not(.fiche-ligne))) td{background:var(--raye)}
+tbody tr:hover td{background:#ECEFF3}
 .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 td.c-retard{white-space:nowrap}
 td.c-rel{min-width:170px}
@@ -131,7 +133,8 @@ table.ca td.cours,table.ca th.cours{background:var(--soft)}
 table.ca tr.sous td{font-weight:650;border-top:1px solid var(--line)}
 table.ca tr.info td{font-size:12px;color:var(--mute);border-bottom:none;padding-top:4px;padding-bottom:4px}
 table.ca td:first-child{position:sticky;left:0;background:#fff}
-table.ca tr.info td:first-child{background:#fff}
+table.ca tr:nth-child(even) td:first-child{background:var(--raye)}
+table.ca tr:nth-child(even) td.cours{background:#ECEEF1}
 .h3{font-size:13.5px;font-weight:650;margin:14px 0 6px}
 .empty{padding:36px;text-align:center;color:var(--mute)}
 .note{color:var(--faint);font-size:12.5px;margin:10px 0 0;max-width:760px}
@@ -179,6 +182,17 @@ table.rec tr.eteint .retard{background:var(--soft);color:var(--mute)}
 .nv .l{font-size:12px;color:var(--mute);line-height:1.35}
 .nv .v{font-weight:600;font-size:14px;margin-top:2px;font-variant-numeric:tabular-nums}
 .nv .s{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+/* dernière relance : date en gras, niveau, puis moyen et auteur ; commentaire d'une relance orale (23/12/2026) */
+.dr-date{white-space:nowrap}.dr-date b{font-weight:600}
+.dr-niv{margin:3px 0 2px}.dr-n{display:inline-block;border-radius:6px;padding:1px 8px;font-size:12px;font-weight:600;white-space:nowrap;background:#E8EAEE;color:#374151}
+.dr-n.n3{background:#FEF3C7;color:#92400E}.dr-n.n4,.dr-n.n5{background:var(--red-l);color:var(--red)}
+.dr-com{font-size:12.5px;line-height:1.4;color:var(--ink2,#374151);margin-top:3px;font-weight:400;white-space:pre-line;overflow-wrap:anywhere}
+td .dr-com{max-width:260px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.modal td .dr-com{max-width:none;display:block}
+.boutons{display:grid;grid-template-columns:auto auto;gap:6px;justify-content:end}.boutons .btn{white-space:nowrap}
+.choix-moyen{display:flex;gap:20px;flex-wrap:wrap}
+.insec{white-space:nowrap}
+@media (min-width:761px) and (max-width:1450px){.boutons{grid-template-columns:auto}}
 .relance-auj{display:inline-block;font-size:12px;font-weight:600;border-radius:6px;padding:2px 8px;margin-bottom:3px;background:var(--blue-l);color:var(--blue);white-space:nowrap}
 th.c-sel,td.c-sel{width:34px;padding-right:0}
 /* tableau des relances : même rendu que l'écran Relances de l'outil de Patrick (index.html) */
@@ -192,7 +206,8 @@ table.rec td.c-rel{min-width:140px}
 table.rec td.c-client{min-width:180px}
 table.rec td.c-prop{white-space:normal;min-width:130px}
 table.rec .relance-auj{white-space:normal}
-table.rec td.c-act{white-space:nowrap}
+table.rec .niv{white-space:normal}
+@media (min-width:761px){table.rec td.facs{width:38%;min-width:300px}table.rec td.facs div{white-space:normal}}
 table.rec .btn.sm{font-size:13px;font-weight:500}
 table.rec .btn.primary,.modal .btn.primary{background:var(--green);border-color:var(--green);color:#fff}
 table.rec .avoir{color:#0F766E;background:#CCFBF1;padding:4px 9px;max-width:420px}
@@ -217,7 +232,7 @@ a.btn{display:inline-block;text-decoration:none}
 .modal-bg.show{display:flex}
 .modal{background:#fff;border-radius:14px;width:520px;max-width:92vw;max-height:94vh;overflow:auto;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,.2)}
 .modal.large{width:780px}
-.modal.masse{width:940px}
+.modal.masse{width:1060px}
 .modal h3{margin:0 0 8px;font-size:18px;letter-spacing:-.01em}
 .modal p{color:var(--ink2);margin:6px 0}
 .modal .row{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:20px}
@@ -310,6 +325,7 @@ svg.plan text{pointer-events:none;font-family:inherit}
   table.rec,table.rec tbody{display:block;width:100%}
   table.rec tr{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-bottom:10px}
   table.rec td{display:block;border:none;padding:2px 0;min-width:0}
+  table.rec tbody tr:nth-child(even){background:var(--raye)} table.rec tbody tr td,table.rec tbody tr:nth-child(even) td{background:none}
   table.rec td.num{text-align:right}
   td.c-retard{order:1;text-align:left!important} td.c-montant{order:2} td.c-client{order:3;grid-column:1/-1} td.c-facs{order:4;grid-column:1/-1} td.c-rel{order:5} td.c-prop{order:6;text-align:right} td.c-act{order:7;grid-column:1/-1;text-align:right}
   table.rec td.facs div{white-space:normal}
@@ -335,6 +351,6 @@ svg.plan text{pointer-events:none;font-family:inherit}
 
 <script src="config.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.min.js" integrity="sha384-UagCvVPT5XXA0Hx+nJYUAGBFseHT9zBgpJMSebsAxl9lciTwbT+39j5VfRjdP5Tp" crossorigin="anonymous"></script>
-<script type="module" src="js/tableau.js?v=20261223-1"></script>
+<script type="module" src="js/tableau.js?v=20261223-3"></script>
 </body>
 </html>
